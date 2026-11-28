@@ -380,7 +380,131 @@ if "ativo_selecionado" not in st.session_state:
     st.session_state["ativo_selecionado"] = "BOVA11"
 
 
+@st.cache_data(ttl=21600, show_spinner=False)
+def carregar_fundamentos_brapi(ticker: str, token: str = "") -> tuple[dict, str]:
+    ticker_limpo = ticker.replace(".SA", "").strip().upper()
+    url_brapi = "/".join(["https://brapi.dev", "api", "quote", ticker_limpo])
+    ativos_teste = {"PETR4", "VALE3", "ITUB4", "MGLU3"}
+
+    params = {
+        "modules": "summaryProfile,defaultKeyStatistics,financialData,incomeStatementHistory",
+        "dividends": "true",
+    }
+    if token and ticker_limpo not in ativos_teste:
+        params["token"] = token
+
+    # 1. Tenta primeiro pela Brapi
+    try:
+        resp = requests.get(url_brapi, params=params, timeout=12)
+        if resp.status_code == 200:
+            resultados = resp.json().get("results", [])
+            if resultados:
+                item = resultados[0]
+                if item.get("defaultKeyStatistics") or item.get("financialData"):
+                    item["_fonte"] = "Brapi API"
+                    return item, ""
+    except Exception:
+        pass
+
+    # 2. Fallback automático via Yahoo Finance (.SA)
+    try:
+        sess = requests.Session()
+        headers_yf = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        }
+        host_fc = ".".join(["fc", "yahoo", "com"])
+        host_q1 = ".".join(["query1", "finance", "yahoo", "com"])
+        host_q2 = ".".join(["query2", "finance", "yahoo", "com"])
+
+        sess.get(f"https://{host_fc}", headers=headers_yf, timeout=8)
+        url_crumb = "/".join([f"https://{host_q1}", "v1", "test", "getcrumb"])
+        crumb_resp = sess.get(url_crumb, headers=headers_yf, timeout=8)
+        crumb = crumb_resp.text.strip() if crumb_resp.status_code == 200 else ""
+
+        url_yf = "/".join([f"https://{host_q2}", "v10", "finance", "quoteSummary", f"{ticker_limpo}.SA"])
+        params_yf = {
+            "modules": "summaryProfile,defaultKeyStatistics,financialData,price,summaryDetail,incomeStatementHistory"
+        }
+        if crumb:
+            params_yf["crumb"] = crumb
+
+        resp_yf = sess.get(url_yf, params=params_yf, headers=headers_yf, timeout=12)
+        if resp_yf.status_code == 200:
+            res_yf = resp_yf.json().get("quoteSummary", {}).get("result", [])
+            if res_yf:
+                bloco = res_yf[0]
+
+                def _limpar_yf(obj):
+                    if isinstance(obj, dict):
+                        if "raw" in obj:
+                            return obj["raw"]
+                        return {k: _limpar_yf(v) for k, v in obj.items()}
+                    elif isinstance(obj, list):
+                        return [_limpar_yf(i) for i in obj]
+                    return obj
+
+                limpo = _limpar_yf(bloco)
+                price_info = limpo.get("price") or {}
+                detail_info = limpo.get("summaryDetail") or {}
+
+                dados_unificados = {
+                    "_fonte": "Yahoo Finance (Fallback)",
+                    "longName": price_info.get("longName") or price_info.get("shortName") or ticker_limpo,
+                    "regularMarketPrice": price_info.get("regularMarketPrice"),
+                    "marketCap": price_info.get("marketCap"),
+                    "priceEarnings": detail_info.get("trailingPE"),
+                    "summaryProfile": limpo.get("summaryProfile") or {},
+                    "defaultKeyStatistics": limpo.get("defaultKeyStatistics") or {},
+                    "financialData": limpo.get("financialData") or {},
+                    "incomeStatementHistory": limpo.get("incomeStatementHistory") or {},
+                    "dividendsData": {"cashDividends": []},
+                }
+                if not dados_unificados["defaultKeyStatistics"].get("dividendYield") and detail_info.get("dividendYield"):
+                    dados_unificados["defaultKeyStatistics"]["dividendYield"] = detail_info.get("dividendYield")
+
+
+                # Busca histórico de dividendos (5y) no Yahoo Finance
+                try:
+                    url_div_yf = "/".join([f"https://{host_q1}", "v8", "finance", "chart", f"{ticker_limpo}.SA"])
+                    resp_div = sess.get(
+                        url_div_yf,
+                        params={"range": "5y", "interval": "1d", "events": "div"},
+                        headers=headers_yf,
+                        timeout=8,
+                    )
+                    if resp_div.status_code == 200:
+                        eventos_div = (
+                            resp_div.json()
+                            .get("chart", {})
+                            .get("result", [{}])[0]
+                            .get("events", {})
+                            .get("dividends", {})
+                        )
+                        lista_divs_yf = []
+                        for ts_str, info_d in eventos_div.items():
+                            dt_d = datetime.fromtimestamp(int(ts_str)).strftime("%Y-%m-%d")
+                            lista_divs_yf.append({
+                                "paymentDate": dt_d,
+                                "lastDatePrior": dt_d,
+                                "label": "Dividendo / JCP",
+                                "rate": float(info_d.get("amount", 0.0)),
+                            })
+                        dados_unificados["dividendsData"]["cashDividends"] = lista_divs_yf
+                except Exception:
+                    pass
+
+
+                if dados_unificados["defaultKeyStatistics"] or dados_unificados["financialData"]:
+                    return dados_unificados, ""
+    except Exception as e:
+        return {}, f"Indisponível nas fontes consultadas ({e})."
+
+    return {}, "Módulos fundamentalistas indisponíveis para este ativo."
+
+
+
 token_brapi = MEU_TOKEN_BRAPI
+
 
 def executar_varredura_unificada():
     resultados_scan, dados_grade, erros_scan = [], [], []
@@ -700,7 +824,7 @@ with st.sidebar:
                 st.rerun()
 
 
-aba_grafico, aba_scanner, aba_subplots, aba_mercado, aba_noticias, aba_alertas, aba_opcoes, aba_guia = st.tabs([
+aba_grafico, aba_scanner, aba_subplots, aba_mercado, aba_noticias, aba_alertas, aba_opcoes, aba_fundamentos, aba_guia = st.tabs([
     "📈 GRÁFICO",
     "🔍 SCANNER",
     "🗂️ MULTI-GRÁFICOS",
@@ -708,6 +832,7 @@ aba_grafico, aba_scanner, aba_subplots, aba_mercado, aba_noticias, aba_alertas, 
     "📰 NOTÍCIAS",
     "🔔 ALERTAS",
     "🎯 OPÇÕES",
+    "🏛️ FUNDAMENTOS",
     "ℹ️ CRITÉRIOS",
 ])
 
@@ -2132,6 +2257,539 @@ with aba_opcoes:
 #########################################################################################################
 
 
+with aba_fundamentos:
+    ativo_fund = st.session_state["ativo_selecionado"]
+    st.title(f"🏛️ Análise Fundamentalista — {ativo_fund}")
+    st.caption("Múltiplos de valuation, rentabilidade, endividamento, CAGR e perfil corporativo (sincronizado com a Watchlist B3).")
+
+    # Função auxiliar compartilhada entre a visão individual e a tabela comparativa
+    def _obter_cagr_dre(dados_dict: dict, campo: str):
+        dre_bloco = dados_dict.get("incomeStatementHistory") or {}
+        registros = (
+            dre_bloco.get("incomeStatementHistory")
+            if isinstance(dre_bloco, dict)
+            else (dre_bloco if isinstance(dre_bloco, list) else [])
+        )
+
+        serie_valida = []
+        for reg in registros:
+            if not isinstance(reg, dict):
+                continue
+            val_bruto = reg.get(campo)
+            if isinstance(val_bruto, dict):
+                val_bruto = val_bruto.get("raw")
+            dt_raw = reg.get("endDate")
+            if isinstance(dt_raw, dict):
+                dt_raw = dt_raw.get("fmt") or dt_raw.get("raw")
+
+            try:
+                v_num = float(val_bruto)
+            except (TypeError, ValueError):
+                continue
+
+            ano_ref = None
+            if isinstance(dt_raw, (int, float)):
+                ano_ref = datetime.fromtimestamp(dt_raw).year
+            elif isinstance(dt_raw, str) and len(dt_raw) >= 4:
+                try:
+                    ano_ref = int(dt_raw[:4])
+                except ValueError:
+                    pass
+
+            if ano_ref is not None and not math.isnan(v_num):
+                serie_valida.append((ano_ref, v_num))
+
+        serie_valida.sort(key=lambda x: x[0])
+        dedup = {ano_r: val_r for ano_r, val_r in serie_valida}
+        pontos = sorted(dedup.items())
+
+        if len(pontos) < 2:
+            return None, 0, None, None
+
+        ano_ini, val_ini = pontos[0]
+        ano_fim, val_fim = pontos[-1]
+        n_anos = ano_fim - ano_ini
+
+        if n_anos <= 0 or val_ini <= 0 or val_fim <= 0:
+            return None, n_anos, ano_ini, ano_fim
+
+        cagr_pct = (((val_fim / val_ini) ** (1.0 / n_anos)) - 1.0) * 100.0
+        return cagr_pct, n_anos, ano_ini, ano_fim
+
+    if ativo_fund in {"BOVA11", "SMAL11", "IVVB11", "GOLD11"}:
+        st.info(
+            f"**{ativo_fund}** é um **ETF (fundo de índice)** e não possui balanço patrimonial ou múltiplos corporativos. "
+            "Selecione uma ação na **Watchlist B3** (ex.: `PETR4`, `VALE3`, `ITUB4`, `BBAS3`, `WEGE3`) para visualizar seus fundamentos."
+        )
+    else:
+        dados_f, erro_f = carregar_fundamentos_brapi(ativo_fund, token_brapi)
+
+        perfil = dados_f.get("summaryProfile") or {}
+        stats = dados_f.get("defaultKeyStatistics") or {}
+        fin = dados_f.get("financialData") or {}
+
+        if erro_f or (not stats and not fin and not perfil):
+            st.warning(
+                f"Dados fundamentalistas detalhados indisponíveis para **{ativo_fund}** no momento ({erro_f or 'módulos vazios na API'})."
+            )
+        else:
+            def _num(d: dict, chave: str):
+                val = d.get(chave)
+                if isinstance(val, dict):
+                    val = val.get("raw")
+                try:
+                    f_v = float(val) if val is not None else None
+                    return None if (f_v is None or math.isnan(f_v)) else f_v
+                except (TypeError, ValueError):
+                    return None
+
+            def _fmt_num(val, sufixo: str = "", prefixo: str = "", casas: int = 2) -> str:
+                if val is None or math.isnan(val):
+                    return "—"
+                return f"{prefixo}{val:,.{casas}f}{sufixo}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+            def _fmt_pct(val) -> str:
+                if val is None or math.isnan(val):
+                    return "—"
+                v_pct = val * 100.0 if abs(val) <= 3.0 else val
+                return f"{v_pct:+.2f}%".replace(".", ",")
+
+            def _fmt_bi(val) -> str:
+                if val is None or math.isnan(val) or val == 0:
+                    return "—"
+                if abs(val) >= 1e9:
+                    return f"R$ {val / 1e9:,.2f} bi".replace(",", "X").replace(".", ",").replace("X", ".")
+                return f"R$ {val / 1e6:,.1f} mi".replace(",", "X").replace(".", ",").replace("X", ".")
+
+            nome_empresa = dados_f.get("longName") or dados_f.get("shortName") or ativo_fund
+            setor_emp = perfil.get("sector") or "Setor não informado"
+            industria_emp = perfil.get("industry") or ""
+            site_emp = perfil.get("website") or ""
+            fonte_dados = dados_f.get("_fonte") or "Brapi API"
+
+            with st.container(border=True):
+                st.subheader(f"{nome_empresa} ({ativo_fund})")
+                sub_info = f"**Setor:** {setor_emp}"
+                if industria_emp:
+                    sub_info += f"  •  **Segmento:** {industria_emp}"
+                if site_emp:
+                    sub_info += f"  •  [Site RI / Institucional]({site_emp})"
+                sub_info += f"  •  `Fonte: {fonte_dados}`"
+                st.markdown(sub_info)
+
+                resumo_negocio = perfil.get("longBusinessSummary")
+                if resumo_negocio:
+                    with st.expander("📄 Sobre a Empresa (Modelo de Negócio)", expanded=False):
+                        st.write(resumo_negocio)
+
+            preco_atual_f = _num(dados_f, "regularMarketPrice") or mapa_cotacoes.get(ativo_fund, (0.0, 0.0))[0]
+            lpa = _num(stats, "trailingEps") or _num(dados_f, "earningsPerShare")
+            vpa = _num(stats, "bookValue")
+            pl = _num(dados_f, "priceEarnings") or _num(stats, "trailingPE") or (
+                _num(fin, "currentPrice") / lpa if (_num(fin, "currentPrice") and lpa and lpa > 0) else None
+            )
+            pvp = _num(stats, "priceToBook") or (preco_atual_f / vpa if (preco_atual_f and vpa and vpa > 0) else None)
+            ev_ebitda = _num(stats, "enterpriseToEbitda")
+            mkt_cap = _num(dados_f, "marketCap") or _num(stats, "enterpriseValue")
+
+            roe = _num(fin, "returnOnEquity")
+            margem_liq = _num(fin, "profitMargins") or _num(stats, "profitMargins")
+
+            divida_total = _num(fin, "totalDebt")
+            caixa_total = _num(fin, "totalCash")
+            ebitda_val = _num(fin, "ebitda")
+            liq_corrente = _num(fin, "currentRatio")
+            dl_ebitda = (
+                ((divida_total - (caixa_total or 0.0)) / ebitda_val)
+                if (divida_total is not None and ebitda_val and ebitda_val > 0)
+                else None
+            )
+
+            dy_12m = _num(stats, "dividendYield")
+            if dy_12m is None:
+                divs_hist = (dados_f.get("dividendsData") or {}).get("cashDividends") or []
+                if divs_hist and preco_atual_f > 0:
+                    limite_12m = datetime.now(ZoneInfo("America/Sao_Paulo")).date() - timedelta(days=365)
+                    soma_divs = 0.0
+                    for dv in divs_hist:
+                        dt_pag = str(dv.get("paymentDate") or dv.get("approvedOn") or "")[:10]
+                        try:
+                            if datetime.strptime(dt_pag, "%Y-%m-%d").date() >= limite_12m:
+                                soma_divs += float(dv.get("rate") or 0.0)
+                        except ValueError:
+                            pass
+                    if soma_divs > 0:
+                        dy_12m = soma_divs / preco_atual_f
+
+            graham_val = math.sqrt(22.5 * lpa * vpa) if (lpa and vpa and lpa > 0 and vpa > 0) else None
+            upside_graham = (
+                ((graham_val - preco_atual_f) / preco_atual_f) * 100.0
+                if (graham_val and preco_atual_f > 0)
+                else None
+            )
+
+            st.subheader("📊 Valuation & Preço Justo")
+            v1, v2, v3, v4 = st.columns(4)
+            v1.metric("P/L (Preço / Lucro)", _fmt_num(pl, sufixo="x"), border=True)
+            v2.metric("P/VP (Preço / VPA)", _fmt_num(pvp, sufixo="x"), border=True)
+            v3.metric("EV / EBITDA", _fmt_num(ev_ebitda, sufixo="x"), border=True)
+            v4.metric("Valor de Mercado", _fmt_bi(mkt_cap), border=True)
+
+            st.subheader("💰 Rentabilidade & Proventos")
+            r_f1, r_f2, r_f3, r_f4 = st.columns(4)
+            r_f1.metric("ROE (Retorno s/ PL)", _fmt_pct(roe), border=True)
+            r_f2.metric("Margem Líquida", _fmt_pct(margem_liq), border=True)
+            r_f3.metric("Dividend Yield (12M)", _fmt_pct(dy_12m), border=True)
+            r_f4.metric(
+                "Preço Justo (Graham)",
+                _fmt_num(graham_val, prefixo="R$ "),
+                delta=f"Potencial: {upside_graham:+.1f}%" if upside_graham is not None else None,
+                border=True,
+            )
+
+            st.subheader("🏦 Saúde Financeira & Endividamento")
+            s_f1, s_f2, s_f3, s_f4 = st.columns(4)
+            s_f1.metric("Dívida Líquida / EBITDA", _fmt_num(dl_ebitda, sufixo="x"), border=True)
+            s_f2.metric("Liquidez Corrente", _fmt_num(liq_corrente, sufixo="x"), border=True)
+            s_f3.metric("Caixa Total", _fmt_bi(caixa_total), border=True)
+            s_f4.metric("Dívida Bruta Total", _fmt_bi(divida_total), border=True)
+
+            # --- CRESCIMENTO HISTÓRICO COMPOSTO (CAGR) ---
+            cagr_rec, anos_rec, a_ini_r, a_fim_r = _obter_cagr_dre(dados_f, "totalRevenue")
+            cagr_luc, anos_luc, a_ini_l, a_fim_l = _obter_cagr_dre(dados_f, "netIncome")
+
+            st.subheader("📈 Crescimento Histórico Composto (CAGR)")
+            c_g1, c_g2 = st.columns(2)
+            with c_g1:
+                rotulo_rec = f"CAGR Receita ({anos_rec}A)" if anos_rec > 0 else "CAGR Receita"
+                delta_rec = f"Período: {a_ini_r} → {a_fim_r}" if (a_ini_r and a_fim_r) else None
+                c_g1.metric(
+                    rotulo_rec,
+                    f"{cagr_rec:+.2f}% a.a.".replace(".", ",") if cagr_rec is not None else "—",
+                    delta=delta_rec,
+                    delta_color="off",
+                    border=True,
+                )
+            with c_g2:
+                rotulo_luc = f"CAGR Lucro Líquido ({anos_luc}A)" if anos_luc > 0 else "CAGR Lucro Líquido"
+                delta_luc = f"Período: {a_ini_l} → {a_fim_l}" if (a_ini_l and a_fim_l) else None
+                c_g2.metric(
+                    rotulo_luc,
+                    f"{cagr_luc:+.2f}% a.a.".replace(".", ",") if cagr_luc is not None else "—",
+                    delta=delta_luc,
+                    delta_color="off",
+                    border=True,
+                )
+
+
+
+
+            # --- GRÁFICO HISTÓRICO DA DRE (RECEITA, LUCRO LÍQUIDO E MARGEM %) ---
+            dre_bloco_graf = dados_f.get("incomeStatementHistory") or {}
+            registros_dre = (
+                dre_bloco_graf.get("incomeStatementHistory")
+                if isinstance(dre_bloco_graf, dict)
+                else (dre_bloco_graf if isinstance(dre_bloco_graf, list) else [])
+            )
+
+            linhas_barras_dre = []
+            linhas_margem_dre = []
+            anos_vistos = set()
+
+            for reg in registros_dre:
+                if not isinstance(reg, dict):
+                    continue
+                dt_raw = reg.get("endDate")
+                if isinstance(dt_raw, dict):
+                    dt_raw = dt_raw.get("fmt") or dt_raw.get("raw")
+
+                ano_str = None
+                if isinstance(dt_raw, (int, float)):
+                    ano_str = str(datetime.fromtimestamp(dt_raw).year)
+                elif isinstance(dt_raw, str) and len(dt_raw) >= 4 and dt_raw[:4].isdigit():
+                    ano_str = dt_raw[:4]
+
+                if not ano_str or ano_str in anos_vistos:
+                    continue
+
+                rec_val = _num(reg, "totalRevenue")
+                luc_val = _num(reg, "netIncome")
+
+                if rec_val is not None or luc_val is not None:
+                    anos_vistos.add(ano_str)
+                    if rec_val is not None:
+                        linhas_barras_dre.append({
+                            "Ano": ano_str,
+                            "Indicador": "Receita Líquida",
+                            "Valor (R$ Bi)": round(rec_val / 1e9, 2),
+                        })
+                    if luc_val is not None:
+                        linhas_barras_dre.append({
+                            "Ano": ano_str,
+                            "Indicador": "Lucro Líquido",
+                            "Valor (R$ Bi)": round(luc_val / 1e9, 2),
+                        })
+                    if rec_val and rec_val > 0 and luc_val is not None:
+                        linhas_margem_dre.append({
+                            "Ano": ano_str,
+                            "Margem Líquida (%)": round((luc_val / rec_val) * 100.0, 2),
+                        })
+
+            if linhas_barras_dre:
+                df_dre_plot = pd.DataFrame(linhas_barras_dre).sort_values("Ano")
+
+                barras_dre = (
+                    alt.Chart(df_dre_plot)
+                    .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4)
+                    .encode(
+                        x=alt.X("Ano:N", title="Exercício Anual", axis=alt.Axis(labelAngle=0)),
+                        xOffset=alt.XOffset("Indicador:N"),
+                        y=alt.Y("Valor (R$ Bi):Q", title="R$ Bilhões"),
+                        color=alt.Color(
+                            "Indicador:N",
+                            scale=alt.Scale(
+                                domain=["Receita Líquida", "Lucro Líquido"],
+                                range=["#29B6F6", "#26A69A"],
+                            ),
+                            legend=alt.Legend(title="", orient="top"),
+                        ),
+                        tooltip=[
+                            alt.Tooltip("Ano:N", title="Ano"),
+                            alt.Tooltip("Indicador:N", title="Conta DRE"),
+                            alt.Tooltip("Valor (R$ Bi):Q", title="Valor (R$ Bi)", format=",.2f"),
+                        ],
+                    )
+                )
+
+                if linhas_margem_dre:
+                    df_margem_plot = pd.DataFrame(linhas_margem_dre).sort_values("Ano")
+
+                    linha_margem = (
+                        alt.Chart(df_margem_plot)
+                        .mark_line(color="#FFA726", strokeWidth=2.5, point=alt.OverlayMarkDef(color="#FFA726", size=70))
+                        .encode(
+                            x=alt.X("Ano:N"),
+                            y=alt.Y(
+                                "Margem Líquida (%):Q",
+                                title="Margem Líquida (%)",
+                                axis=alt.Axis(orient="right", titleColor="#FFA726", labelColor="#FFA726"),
+                            ),
+                            tooltip=[
+                                alt.Tooltip("Ano:N", title="Ano"),
+                                alt.Tooltip("Margem Líquida (%):Q", title="Margem Líquida (%)", format="+.2f"),
+                            ],
+                        )
+                    )
+
+                    rotulos_margem = (
+                        alt.Chart(df_margem_plot)
+                        .mark_text(dy=-12, color="#FFA726", fontWeight="bold", fontSize=11)
+                        .encode(
+                            x=alt.X("Ano:N"),
+                            y=alt.Y("Margem Líquida (%):Q"),
+                            text=alt.Text("Margem Líquida (%):Q", format=".1f"),
+                        )
+                    )
+
+                    grafico_dre = (
+                        alt.layer(barras_dre, linha_margem + rotulos_margem)
+                        .resolve_scale(y="independent")
+                        .properties(height=300)
+                    )
+                else:
+                    grafico_dre = barras_dre.properties(height=300)
+
+                st.altair_chart(grafico_dre, width="stretch")
+
+
+                
+
+            # --- TABELA DE HISTÓRICO DE DIVIDENDOS E JCP ---
+            st.subheader("💸 Histórico de Proventos Pagos (Dividendos & JCP)")
+            cash_divs = (dados_f.get("dividendsData") or {}).get("cashDividends") or []
+
+            if not cash_divs:
+                st.info(f"Nenhum registro recente de dividendos ou JCP encontrado para **{ativo_fund}**.")
+            else:
+                linhas_divs = []
+                for dv in cash_divs:
+                    valor_cota = _num(dv, "rate")
+                    if valor_cota is None or valor_cota <= 0:
+                        continue
+
+                    dt_pag_raw = str(dv.get("paymentDate") or "")[:10]
+                    dt_com_raw = str(dv.get("lastDatePrior") or dv.get("approvedOn") or "")[:10]
+                    tipo_prov = str(dv.get("label") or "Provento").strip().upper()
+
+                    def _fmt_data_br(dt_iso: str) -> str:
+                        try:
+                            return datetime.strptime(dt_iso, "%Y-%m-%d").strftime("%d/%m/%Y")
+                        except ValueError:
+                            return "—"
+
+                    yield_na_data = (valor_cota / preco_atual_f) * 100.0 if preco_atual_f > 0 else None
+
+                    linhas_divs.append({
+                        "_ordem": dt_pag_raw or dt_com_raw,
+                        "Data Pagamento": _fmt_data_br(dt_pag_raw),
+                        "Data COM": _fmt_data_br(dt_com_raw),
+                        "Tipo": tipo_prov,
+                        "Valor por Ação (R$)": valor_cota,
+                        "Yield s/ Cotação Atual": yield_na_data,
+                    })
+
+                if linhas_divs:
+                    df_divs = (
+                        pd.DataFrame(linhas_divs)
+                        .sort_values("_ordem", ascending=False)
+                        .drop(columns=["_ordem"])
+                        .head(15)
+                        .reset_index(drop=True)
+                    )
+
+                    st.dataframe(
+                        df_divs,
+                        width="stretch",
+                        hide_index=True,
+                        column_config={
+                            "Valor por Ação (R$)": st.column_config.NumberColumn(format="R$ %.4f"),
+                            "Yield s/ Cotação Atual": st.column_config.NumberColumn(format="%.2f%%"),
+                        },
+                    )
+
+
+                    # --- GRÁFICO DE PROVENTOS ACUMULADOS POR ANO ---
+                    soma_por_ano = {}
+                    for item_d in linhas_divs:
+                        dt_ref = item_d.get("_ordem", "")
+                        if len(dt_ref) >= 4 and dt_ref[:4].isdigit():
+                            ano_d = dt_ref[:4]
+                            soma_por_ano[ano_d] = soma_por_ano.get(ano_d, 0.0) + item_d["Valor por Ação (R$)"]
+
+                    if soma_por_ano:
+                        df_divs_ano = pd.DataFrame([
+                            {"Ano": ano_k, "Total Pago (R$/ação)": round(val_k, 4)}
+                            for ano_k, val_k in sorted(soma_por_ano.items())
+                        ])
+
+                        barras_divs = (
+                            alt.Chart(df_divs_ano)
+                            .mark_bar(color="#26A69A", cornerRadiusTopLeft=4, cornerRadiusTopRight=4)
+                            .encode(
+                                x=alt.X("Ano:N", title="Ano", axis=alt.Axis(labelAngle=0)),
+                                y=alt.Y("Total Pago (R$/ação):Q", title="Total Pago (R$ / ação)"),
+                                tooltip=[
+                                    alt.Tooltip("Ano:N", title="Ano"),
+                                    alt.Tooltip("Total Pago (R$/ação):Q", title="Total (R$/ação)", format=",.4f"),
+                                ],
+                            )
+                        )
+
+                        rotulos_divs = (
+                            alt.Chart(df_divs_ano)
+                            .mark_text(dy=-8, color="#E2E8F0", fontWeight="bold", fontSize=11)
+                            .encode(
+                                x=alt.X("Ano:N"),
+                                y=alt.Y("Total Pago (R$/ação):Q"),
+                                text=alt.Text("Total Pago (R$/ação):Q", format=".2f"),
+                            )
+                        )
+
+                        grafico_divs_ano = (barras_divs + rotulos_divs).properties(
+                            height=240,
+                            title="Proventos Acumulados por Ano (R$ / ação)",
+                        )
+                        st.altair_chart(grafico_divs_ano, width="stretch")
+
+
+                else:
+                    st.info(f"Sem valores válidos de proventos para exibir para **{ativo_fund}**.")
+
+
+
+    st.divider()
+
+    # Comparativo Rápido entre Empresas da Watchlist
+    st.subheader("📋 Comparativo Fundamentalista da Watchlist B3")
+    st.caption("Carregue os múltiplos lado a lado para comparar empresas da sua Watchlist (exclui ETFs).")
+
+    if st.button("🔎 Carregar Comparativo Fundamentalista", key="btn_comp_fund"):
+        def _to_float(val):
+            if isinstance(val, dict):
+                val = val.get("raw")
+            try:
+                f_val = float(val) if val is not None else None
+                return None if (f_val is None or math.isnan(f_val)) else f_val
+            except (TypeError, ValueError):
+                return None
+
+        etfs_ignorar = {"BOVA11", "SMAL11", "IVVB11", "GOLD11"}
+        acoes_wl = [t for t in LISTA_CARTEIRA_B3 if t not in etfs_ignorar]
+        linhas_comp_f = []
+        barra_f = st.progress(0, text="Consultando fundamentos da carteira...")
+
+        for i_f, tk_f in enumerate(acoes_wl):
+            barra_f.progress((i_f + 1) / max(1, len(acoes_wl)), text=f"Lendo fundamentos de {tk_f}...")
+            df_item, err_item = carregar_fundamentos_brapi(tk_f, token_brapi)
+            st_i = df_item.get("defaultKeyStatistics") or {}
+            fn_i = df_item.get("financialData") or {}
+            pf_i = df_item.get("summaryProfile") or {}
+
+            if not err_item and (st_i or fn_i):
+                p_i = _to_float(df_item.get("regularMarketPrice")) or mapa_cotacoes.get(tk_f, (0.0, 0.0))[0]
+                vpa_i = _to_float(st_i.get("bookValue"))
+                pl_i = _to_float(df_item.get("priceEarnings")) or _to_float(st_i.get("trailingPE"))
+                pvp_i = _to_float(st_i.get("priceToBook")) or (p_i / vpa_i if (p_i > 0 and vpa_i and vpa_i > 0) else None)
+                roe_i = _to_float(fn_i.get("returnOnEquity"))
+                mg_i = _to_float(fn_i.get("profitMargins")) or _to_float(st_i.get("profitMargins"))
+                cagr_rec_i, _, _, _ = _obter_cagr_dre(df_item, "totalRevenue")
+                cagr_luc_i, _, _, _ = _obter_cagr_dre(df_item, "netIncome")
+
+                linhas_comp_f.append({
+                    "Ativo": tk_f,
+                    "Setor": pf_i.get("sector") or "—",
+                    "Cotação (R$)": p_i,
+                    "P/L": pl_i,
+                    "P/VP": pvp_i,
+                    "ROE (%)": (roe_i * 100.0 if abs(roe_i) <= 3.0 else roe_i) if roe_i is not None else None,
+                    "Margem Líq. (%)": (mg_i * 100.0 if abs(mg_i) <= 3.0 else mg_i) if mg_i is not None else None,
+                    "CAGR Rec. (%)": cagr_rec_i,
+                    "CAGR Luc. (%)": cagr_luc_i,
+                    "Fonte": df_item.get("_fonte") or "Brapi API",
+                })
+            time.sleep(0.1)
+
+        barra_f.empty()
+        st.session_state["df_comp_fundamentos"] = pd.DataFrame(linhas_comp_f)
+
+    if "df_comp_fundamentos" in st.session_state and not st.session_state["df_comp_fundamentos"].empty:
+        df_cf = st.session_state["df_comp_fundamentos"]
+        st.dataframe(
+            df_cf,
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "Cotação (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
+                "P/L": st.column_config.NumberColumn(format="%.2fx"),
+                "P/VP": st.column_config.NumberColumn(format="%.2fx"),
+                "ROE (%)": st.column_config.NumberColumn(format="%.2f%%"),
+                "Margem Líq. (%)": st.column_config.NumberColumn(format="%.2f%%"),
+                "CAGR Rec. (%)": st.column_config.NumberColumn(format="%+.2f%%"),
+                "CAGR Luc. (%)": st.column_config.NumberColumn(format="%+.2f%%"),
+            },
+        )
+        csv_fund = df_cf.to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig")
+        st.download_button(
+            label="📥 Baixar Comparativo Fundamentalista (CSV)",
+            data=csv_fund,
+            file_name=f"fundamentos_b3_{datetime.now(ZoneInfo('America/Sao_Paulo')).strftime('%Y%m%d')}.csv",
+            mime="text/csv",
+        )
+
+
+#########################################################################################################
+
+
 with aba_guia:
     st.title("ℹ️ Guia de Uso e Critérios Técnicos")
     st.markdown(
@@ -2245,6 +2903,18 @@ with aba_guia:
             * **Radar de Candidatas:** Lista os ativos mais descontados da carteira (menor IFR) para facilitar a escolha de oportunidades.
             """
         )
+
+    with st.container(border=True):
+        st.subheader("🏛️ Aba 8: FUNDAMENTOS")
+        st.markdown(
+            r"""
+            Painel de análise fundamentalista sincronizado com a **Watchlist B3** (com busca prioritária na **Brapi API** e contingência automática via **Yahoo Finance**):
+            * **Perfil Corporativo:** Exibe nome completo da companhia, setor, segmento de atuação, link institucional/RI, resumo do modelo de negócio e selo da fonte de dados (`Brapi API` ou `Yahoo Finance`).
+            * **Pilares de Indicadores:** Organiza os múltiplos em quatro blocos — **Valuation & Preço Justo** (`P/L`, `P/VP`, `EV/EBITDA`, `Valor de Mercado`), **Rentabilidade & Proventos** (`ROE`, `Margem Líquida`, `Dividend Yield 12M`, `Preço Justo de Graham`), **Saúde Financeira** (`Dívida Líquida / EBITDA`, `Liquidez Corrente`, `Caixa Total`, `Dívida Bruta`) e **Crescimento Histórico (`CAGR` de Receita e Lucro Líquido)**.
+            * **Evolução Histórica (Gráficos & Tabela):** Apresenta o gráfico combinado da **DRE Anual** (**Receita Líquida** e **Lucro Líquido** em `R$ Bi` com linha sobreposta de **Margem Líquida %**), a tabela detalhada dos últimos **Dividendos e JCP** pagos (`Data Pagamento`, `Data COM`, `Valor/Ação` e `Yield`) e o **gráfico de proventos acumulados por ano**.
+            * **Comparativo da Watchlist:** Permite carregar lado a lado os múltiplos e CAGRs de todas as ações da carteira (excluindo ETFs) com exportação em **CSV**.
+            """
+        )
  
     st.divider()
 
@@ -2264,6 +2934,11 @@ with aba_guia:
         | **Juro Real (Fisher)** | `((1 + CDI) / (1 + IPCA_12M) - 1) × 100` com séries oficiais do Banco Central (SGS). | Mede o retorno real anualizado acima da inflação acumulada nos últimos 12 meses. |
         | **Black-Scholes & ±1σ** | Modelo europeu com Selic vigente (BCB) e Volatilidade Histórica anualizada (252 du); faixa de `1σ = S × σ × √T`. | Estima prêmio justo da Put, Delta, IV do book e o intervalo esperado de 68,2% até o vencimento. |
         | **MtM (Marcação a Mercado)** | `(Prêmio Recebido − Prêmio Teórico Atual) × Quantidade` via Black-Scholes. | Estima o lucro ou prejuízo parcial caso a Put vendida seja recomprada antes do vencimento. |
+        | **P/L e P/VP** | `Cotação / LPA` (Lucro por Ação 12M) e `Cotação / VPA` (Valor Patrimonial por Ação). | Avaliam quantos anos de lucro ou quanto do patrimônio líquido o mercado paga pela ação. |
+        | **Preço Justo (Graham)** | Fórmula clássica de Benjamin Graham: `√(22,5 × LPA × VPA)` (calculada apenas se `LPA > 0` e `VPA > 0`). | Estima um teto conservador de valor intrínseco para empresas lucrativas e com patrimônio positivo. |
+        | **ROE e Margem Líquida** | `Lucro Líquido / Patrimônio Líquido` (`returnOnEquity`) e `Lucro Líquido / Receita Líquida` (`profitMargins`). | Medem a eficiência na geração de retorno sobre o capital próprio e a conversão de vendas em lucro. |
+        | **Dívida Líquida / EBITDA** | `(Dívida Bruta Total − Caixa Total) / EBITDA` (`totalDebt`, `totalCash`, `ebitda`). | Indica quantos anos de geração operacional de caixa (EBITDA) seriam necessários para quitar a dívida líquida. |
+        | **CAGR Receita e Lucro** | `((Valor Final / Valor Inicial) ^ (1 / n) − 1) × 100` sobre a DRE anual (`incomeStatementHistory`). | Mede a taxa composta de crescimento anual da receita e do lucro líquido (exibido apenas quando bases `> 0`). |
         """
     )
 
