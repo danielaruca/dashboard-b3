@@ -1667,20 +1667,87 @@ with aba_alertas:
                 salvar_estado_supabase()  # <-- ADICIONAR AQUI (Ponto 4B)
                 st.rerun()
 
+
+
+        # Para deixar a lista de alertas de preço cadastrados com cores destacadas
+        # 🎯 ATINGIDO! em verde vs. ⏳ Aguardando em laranja
         if st.session_state["alertas_preco"]:
-            st.markdown("**Alertas de preço cadastrados nesta sessão:**")
+            st.markdown("**Alertas de preço cadastrados:**")
+            if "editando_alerta_idx" not in st.session_state:
+                st.session_state["editando_alerta_idx"] = None
+
             for idx_ap, ap in enumerate(st.session_state["alertas_preco"]):
-                col_ap_txt, col_ap_del = st.columns([4, 1])
+                col_ap_txt, col_ap_edit, col_ap_del = st.columns([3.6, 0.85, 0.95])
                 p_atual_ap = mapa_cotacoes.get(ap["ativo"], (0.0, 0.0))[0]
                 atingiu = (ap["condicao"] == "≥" and p_atual_ap >= ap["alvo"]) or (ap["condicao"] == "≤" and p_atual_ap <= ap["alvo"])
-                status_ap = "🎯 **ATINGIDO!**" if atingiu else "⏳ Aguardando"
-                col_ap_txt.write(
-                    f"• **{ap['ativo']}** {ap['condicao']} **R$ {ap['alvo']:.2f}** (Atual: R$ {p_atual_ap:.2f}) — {status_ap}"
+
+                cor_cond = "#26A69A" if ap["condicao"] == "≥" else "#EF5350"
+                status_html = (
+                    "<span style='color: #26A69A; font-weight: 700;'>🎯 ATINGIDO!</span>"
+                    if atingiu
+                    else "<span style='color: #FFA726; font-weight: 600;'>⏳ Aguardando</span>"
                 )
+
+                col_ap_txt.markdown(
+                    f"""
+                    <div style="padding-top: 6px; font-size: 0.95rem;">
+                        • <span style="color: #4DA6FF; font-weight: 700;">{ap['ativo']}</span>
+                        <span style="color: {cor_cond}; font-weight: 700;">{ap['condicao']}</span>
+                        <span style="color: #FFD54F; font-weight: 700;">R$ {ap['alvo']:.2f}</span>
+                        <span style="color: #8A93A6;">(Atual: R$ {p_atual_ap:.2f})</span> — {status_html}
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+
+                if col_ap_edit.button("✏️ Editar", key=f"edit_ap_{idx_ap}", width="stretch"):
+                    st.session_state["editando_alerta_idx"] = (
+                        None if st.session_state["editando_alerta_idx"] == idx_ap else idx_ap
+                    )
+                    st.rerun()
+
                 if col_ap_del.button("🗑️ Remover", key=f"del_ap_{idx_ap}", width="stretch"):
                     st.session_state["alertas_preco"].pop(idx_ap)
-                    salvar_estado_supabase()  # <-- ADICIONAR AQUI (Ponto 4C)
+                    if st.session_state["editando_alerta_idx"] == idx_ap:
+                        st.session_state["editando_alerta_idx"] = None
+                    salvar_estado_supabase()
                     st.rerun()
+
+                # Painel de edição inline quando o usuário clica em "✏️ Editar"
+                if st.session_state["editando_alerta_idx"] == idx_ap:
+                    with st.container(border=True):
+                        ed1, ed2, ed3, ed4 = st.columns([1.3, 1.2, 0.9, 0.9])
+                        with ed1:
+                            opcoes_cond_ed = ["≥ (Romper Alta)", "≤ (Cair Abaixo)"]
+                            idx_cond_ed = 0 if ap["condicao"] == "≥" else 1
+                            nova_cond_ed = st.selectbox(
+                                "Nova Condição:",
+                                opcoes_cond_ed,
+                                index=idx_cond_ed,
+                                key=f"sel_ed_cond_{idx_ap}",
+                            )
+                        with ed2:
+                            novo_alvo_ed = st.number_input(
+                                "Novo Preço Alvo (R$):",
+                                min_value=0.01,
+                                value=float(ap["alvo"]),
+                                step=0.10,
+                                key=f"num_ed_alvo_{idx_ap}",
+                            )
+                        with ed3:
+                            st.markdown("<div style='padding-top: 28px;'></div>", unsafe_allow_html=True)
+                            if st.button("💾 Salvar", key=f"save_ed_ap_{idx_ap}", type="primary", width="stretch"):
+                                st.session_state["alertas_preco"][idx_ap]["condicao"] = "≥" if "≥" in nova_cond_ed else "≤"
+                                st.session_state["alertas_preco"][idx_ap]["alvo"] = float(novo_alvo_ed)
+                                st.session_state["editando_alerta_idx"] = None
+                                salvar_estado_supabase()
+                                st.rerun()
+                        with ed4:
+                            st.markdown("<div style='padding-top: 28px;'></div>", unsafe_allow_html=True)
+                            if st.button("✖️ Cancelar", key=f"canc_ed_ap_{idx_ap}", width="stretch"):
+                                st.session_state["editando_alerta_idx"] = None
+                                st.rerun()
+
 
     st.divider()
 
@@ -2352,27 +2419,123 @@ with aba_opcoes:
             },
         )
 
-        c_exp_p, c_rem_p, c_btn_rem_p = st.columns([1.4, 1.4, 0.8])
+
+
+
+
+
+
+        if "editando_put_idx" not in st.session_state:
+            st.session_state["editando_put_idx"] = None
+
+        c_exp_p, c_sel_p, c_ed_p, c_rem_p = st.columns([1.3, 1.5, 0.7, 0.7])
         with c_exp_p:
             csv_puts = df_carteira_puts.to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig")
             st.download_button(
-                label="📥 Exportar Carteira de Puts (CSV)",
+                label="📥 Exportar Carteira (CSV)",
                 data=csv_puts,
                 file_name=f"carteira_puts_{hoje_sp.strftime('%Y%m%d')}.csv",
                 mime="text/csv",
                 width="stretch",
             )
-        with c_rem_p:
-            opcoes_encerrar = [f"{i + 1}. {p['Codigo']} (Strike R$ {p['Strike']:.2f} • {p['Qtd']}x)" for i, p in enumerate(st.session_state["puts_vendidas"])]
-            sel_encerrar = st.selectbox("Encerrar / Remover posição:", opcoes_encerrar, label_visibility="collapsed", key="sel_enc_put")
-        with c_btn_rem_p:
-            if st.button("🗑️ Encerrar", width="stretch", key="btn_enc_put"):
-                idx_remover = int(sel_encerrar.split(".").pop(0)) - 1
-                st.session_state["puts_vendidas"].pop(idx_remover)
-                salvar_estado_supabase()  # <-- ADICIONAR AQUI (Ponto 6)
+        with c_sel_p:
+            opcoes_gerenciar_put = [
+                f"{i + 1}. {p['Codigo']} (Strike R$ {p['Strike']:.2f} • {p['Qtd']}x)"
+                for i, p in enumerate(st.session_state["puts_vendidas"])
+            ]
+            sel_put_acao = st.selectbox(
+                "Selecionar posição:",
+                opcoes_gerenciar_put,
+                label_visibility="collapsed",
+                key="sel_ger_put",
+            )
+            idx_put_sel = int(sel_put_acao.split(".")[0]) - 1
+
+        with c_ed_p:
+            if st.button("✏️ Editar", width="stretch", key="btn_edit_put"):
+                st.session_state["editando_put_idx"] = (
+                    None if st.session_state["editando_put_idx"] == idx_put_sel else idx_put_sel
+                )
                 st.rerun()
-    else:
-        st.info("Nenhuma venda de Put registrada nesta sessão. Abra **➕ Registrar Nova Venda de Put** acima para acompanhar suas posições.")
+
+        with c_rem_p:
+            if st.button("🗑️ Encerrar", width="stretch", key="btn_enc_put"):
+                st.session_state["puts_vendidas"].pop(idx_put_sel)
+                if st.session_state["editando_put_idx"] == idx_put_sel:
+                    st.session_state["editando_put_idx"] = None
+                salvar_estado_supabase()
+                st.rerun()
+
+        # Painel de edição inline da posição selecionada
+        if (
+            st.session_state["editando_put_idx"] is not None
+            and 0 <= st.session_state["editando_put_idx"] < len(st.session_state["puts_vendidas"])
+        ):
+            idx_ed_p = st.session_state["editando_put_idx"]
+            pos_ed = st.session_state["puts_vendidas"][idx_ed_p]
+
+            with st.container(border=True):
+                st.markdown(f"**✏️ Editando Posição #{idx_ed_p + 1}: `{pos_ed['Codigo']}` ({pos_ed['Ativo']})**")
+                ep1, ep2, ep3, ep4, ep5, ep6 = st.columns([1.15, 1.0, 1.0, 1.0, 0.85, 0.85])
+
+                with ep1:
+                    nova_venc_p = st.date_input(
+                        "Vencimento:",
+                        value=datetime.strptime(pos_ed["Vencimento"], "%Y-%m-%d").date(),
+                        format="DD/MM/YYYY",
+                        key=f"ed_p_vc_{idx_ed_p}",
+                    )
+                with ep2:
+                    novo_strike_p = st.number_input(
+                        "Strike (R$):",
+                        min_value=0.01,
+                        value=float(pos_ed["Strike"]),
+                        step=0.25,
+                        key=f"ed_p_st_{idx_ed_p}",
+                    )
+                with ep3:
+                    novo_premio_p = st.number_input(
+                        "Prêmio Rec. (R$):",
+                        min_value=0.01,
+                        value=float(pos_ed["Premio_Rec"]),
+                        step=0.01,
+                        key=f"ed_p_pr_{idx_ed_p}",
+                    )
+                with ep4:
+                    nova_qtd_p = st.number_input(
+                        "Quantidade:",
+                        min_value=100,
+                        max_value=100000,
+                        value=int(pos_ed["Qtd"]),
+                        step=100,
+                        key=f"ed_p_qt_{idx_ed_p}",
+                    )
+                with ep5:
+                    st.markdown("<div style='padding-top: 28px;'></div>", unsafe_allow_html=True)
+                    if st.button("💾 Salvar", key=f"save_ed_put_{idx_ed_p}", type="primary", width="stretch"):
+                        letra_nova = LETRAS_PUT_B3.get(nova_venc_p.month, "X")
+                        cod_novo = f"{pos_ed['Ativo'][:4]}{letra_nova}{int(round(novo_strike_p * 100))}"
+                        st.session_state["puts_vendidas"][idx_ed_p] = {
+                            "Codigo": cod_novo,
+                            "Ativo": pos_ed["Ativo"],
+                            "Vencimento": nova_venc_p.strftime("%Y-%m-%d"),
+                            "Strike": float(novo_strike_p),
+                            "Premio_Rec": float(novo_premio_p),
+                            "Qtd": int(nova_qtd_p),
+                        }
+                        st.session_state["editando_put_idx"] = None
+                        salvar_estado_supabase()
+                        st.rerun()
+                with ep6:
+                    st.markdown("<div style='padding-top: 28px;'></div>", unsafe_allow_html=True)
+                    if st.button("✖️ Cancelar", key=f"canc_ed_put_{idx_ed_p}", width="stretch"):
+                        st.session_state["editando_put_idx"] = None
+                        st.rerun()
+
+
+
+
+
 
 
     st.divider()
