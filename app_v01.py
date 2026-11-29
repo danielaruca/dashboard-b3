@@ -364,6 +364,13 @@ def carregar_dados_brapi(ticker: str, periodo: str, intervalo: str, token: str =
     df["RSI"] = 100 - (100 / (1 + (ganho / perda)))
     return df, ""
 
+
+
+
+
+
+import json
+
 LISTA_CARTEIRA_PADRAO = [
     "BOVA11", "B3SA3", "BBAS3", "BBDC4", "BEEF3", "BPAC11", "BRAV3",
     "CMIN3", "CSNA3", "CYRE3", "DIRR3", "EGIE3", "EQTL3", "GGBR4",
@@ -371,10 +378,105 @@ LISTA_CARTEIRA_PADRAO = [
     "RADL3", "RENT3", "SMAL11", "USIM5", "VALE3", "VAMO3", "VBBR3", "WEGE3",
 ]
 
+SUPABASE_URL = st.secrets.get("SUPABASE_URL", "").rstrip("/")
+SUPABASE_KEY = st.secrets.get("SUPABASE_KEY", "")
+
+def _supabase_headers() -> dict:
+    return {
+        "apikey": SUPABASE_KEY,
+        "Authorization": f"Bearer {SUPABASE_KEY}",
+        "Content-Type": "application/json",
+        "Prefer": "resolution=merge-duplicates",
+    }
+
+def carregar_estado_supabase() -> dict:
+    if not SUPABASE_URL or not SUPABASE_KEY:
+        return {}
+    url = "/".join([SUPABASE_URL, "rest", "v1", "estado_app_b3"])
+    try:
+        resp = requests.get(
+            url,
+            params={"id": "eq.perfil_principal", "select": "dados"},
+            headers=_supabase_headers(),
+            timeout=10,
+        )
+        if resp.status_code == 200:
+            linhas = resp.json()
+            if isinstance(linhas, list) and len(linhas) > 0 and isinstance(linhas[0], dict):
+                return linhas[0].get("dados") or {}
+    except Exception as e:
+        st.toast(f"Erro ao ler Supabase: {e}", icon="⚠️")
+    return {}
+
+def salvar_estado_supabase() -> bool:
+    if not SUPABASE_URL or not SUPABASE_KEY:
+        return False
+    url = "/".join([SUPABASE_URL, "rest", "v1", "estado_app_b3"])
+    pacote = {
+        "carteira_b3": st.session_state.get("carteira_b3", list(LISTA_CARTEIRA_PADRAO)),
+        "cfg_alertas": st.session_state.get("cfg_alertas", {}),
+        "alertas_preco": st.session_state.get("alertas_preco", []),
+        "puts_vendidas": st.session_state.get("puts_vendidas", []),
+    }
+    payload = {
+        "id": "perfil_principal",
+        "dados": pacote,
+        "atualizado_em": datetime.now(ZoneInfo("America/Sao_Paulo")).isoformat(),
+    }
+    try:
+        resp = requests.post(
+            url,
+            params={"on_conflict": "id"},
+            headers=_supabase_headers(),
+            json=payload,
+            timeout=10,
+        )
+        if resp.status_code in (200, 201, 204):
+            return True
+        st.toast(f"Supabase recusou gravação ({resp.status_code}): {resp.text}", icon="⚠️")
+        return False
+    except Exception as e:
+        st.toast(f"Erro de conexão Supabase: {e}", icon="⚠️")
+        return False
+
+
+
+
+
+if "supabase_carregado" not in st.session_state:
+    dados_nuvem = carregar_estado_supabase()
+    if dados_nuvem:
+        if dados_nuvem.get("carteira_b3"):
+            st.session_state["carteira_b3"] = dados_nuvem["carteira_b3"]
+        if dados_nuvem.get("cfg_alertas"):
+            st.session_state["cfg_alertas"] = dados_nuvem["cfg_alertas"]
+        if "alertas_preco" in dados_nuvem:
+            st.session_state["alertas_preco"] = dados_nuvem["alertas_preco"]
+        if "puts_vendidas" in dados_nuvem:
+            st.session_state["puts_vendidas"] = dados_nuvem["puts_vendidas"]
+    st.session_state["supabase_carregado"] = True
+
 if "carteira_b3" not in st.session_state:
     st.session_state["carteira_b3"] = list(LISTA_CARTEIRA_PADRAO)
+if "cfg_alertas" not in st.session_state:
+    st.session_state["cfg_alertas"] = {
+        "rsi_sobrevenda": 30.0,
+        "rsi_sobrecompra": 70.0,
+        "vol_minimo": 150.0,
+        "mon_ema_9_21": True,
+        "mon_ema_17_72": True,
+    }
+if "alertas_preco" not in st.session_state:
+    st.session_state["alertas_preco"] = []
+if "puts_vendidas" not in st.session_state:
+    st.session_state["puts_vendidas"] = []
 
 LISTA_CARTEIRA_B3 = st.session_state["carteira_b3"]
+
+
+
+
+
 
 if "ativo_selecionado" not in st.session_state:
     st.session_state["ativo_selecionado"] = "BOVA11"
@@ -628,21 +730,6 @@ if "df_scanner" not in st.session_state:
     executar_varredura_unificada()
 
 
-# Configurações padrão da Central de Alertas
-if "cfg_alertas" not in st.session_state:
-    st.session_state["cfg_alertas"] = {
-        "rsi_sobrevenda": 30.0,
-        "rsi_sobrecompra": 70.0,
-        "vol_minimo": 150.0,
-        "mon_ema_9_21": True,
-        "mon_ema_17_72": True,
-    }
-
-if "alertas_preco" not in st.session_state:
-    st.session_state["alertas_preco"] = []
-
-if "puts_vendidas" not in st.session_state:
-    st.session_state["puts_vendidas"] = []
 
 
 #########################################################################################################
@@ -787,6 +874,7 @@ with st.sidebar:
                 st.markdown('<div style="text-align: right; color: #6C7386; font-size: 0.8rem; padding-top: 6px;">--</div>', unsafe_allow_html=True)
 
 
+
     st.divider()
     with st.expander("⚙️ Gerenciar Watchlist B3", expanded=False):
         novo_tk = st.text_input(
@@ -802,11 +890,13 @@ with st.sidebar:
                     st.session_state["carteira_b3"].append(novo_tk)
                     st.session_state["carteira_b3"].sort()
                     st.session_state["ativo_selecionado"] = novo_tk
+                    salvar_estado_supabase()  # <-- ADICIONAR AQUI (Ponto 1)
                     executar_varredura_unificada()
                     st.rerun()
         with c_rst:
             if st.button("↩️ Padrão", key="btn_rst_tk_wl", width="stretch"):
                 st.session_state["carteira_b3"] = list(LISTA_CARTEIRA_PADRAO)
+                salvar_estado_supabase()  # <-- ADICIONAR AQUI (Ponto 2)
                 executar_varredura_unificada()
                 st.rerun()
 
@@ -820,8 +910,57 @@ with st.sidebar:
                 st.session_state["carteira_b3"].remove(tk_remover)
                 if st.session_state["ativo_selecionado"] == tk_remover:
                     st.session_state["ativo_selecionado"] = list(st.session_state["carteira_b3"]).pop(0)
+                salvar_estado_supabase()  # <-- ADICIONAR AQUI (Ponto 3)
                 executar_varredura_unificada()
                 st.rerun()
+
+
+    # Painel de Exportação e Importação de Backup (.json) na Sidebar
+    with st.expander("☁️ Backup & Sincronização (Supabase)", expanded=False):
+        status_nuvem = "🟢 Conectado" if (SUPABASE_URL and SUPABASE_KEY) else "🟡 Offline (apenas sessão)"
+        st.caption(f"Status do Banco: **{status_nuvem}**")
+
+        if st.button("🔄 Recarregar da Nuvem", key="btn_reload_supa", width="stretch"):
+            st.session_state.pop("supabase_carregado", None)
+            st.rerun()
+
+        # Exportar JSON completo (Watchlist + Alertas + Regras + Puts)
+        pacote_export = {
+            "carteira_b3": st.session_state["carteira_b3"],
+            "cfg_alertas": st.session_state["cfg_alertas"],
+            "alertas_preco": st.session_state["alertas_preco"],
+            "puts_vendidas": st.session_state["puts_vendidas"],
+        }
+        json_backup = json.dumps(pacote_export, indent=2, ensure_ascii=False).encode("utf-8")
+        st.download_button(
+            label="📥 Exportar Backup (.JSON)",
+            data=json_backup,
+            file_name=f"backup_b3_{datetime.now(ZoneInfo('America/Sao_Paulo')).strftime('%Y%m%d_%H%M')}.json",
+            mime="application/json",
+            width="stretch",
+        )
+
+        # Importar JSON editado externamente
+        arquivo_imp = st.file_uploader("Restaurar / Importar (.JSON):", type=["json"], key="up_json_supa")
+        if arquivo_imp is not None:
+            if st.button("📤 Aplicar Arquivo Importado", key="btn_apply_json", width="stretch"):
+                try:
+                    conteudo_imp = json.loads(arquivo_imp.read().decode("utf-8"))
+                    if isinstance(conteudo_imp, dict):
+                        if conteudo_imp.get("carteira_b3"):
+                            st.session_state["carteira_b3"] = conteudo_imp["carteira_b3"]
+                        if conteudo_imp.get("cfg_alertas"):
+                            st.session_state["cfg_alertas"] = conteudo_imp["cfg_alertas"]
+                        if "alertas_preco" in conteudo_imp:
+                            st.session_state["alertas_preco"] = conteudo_imp["alertas_preco"]
+                        if "puts_vendidas" in conteudo_imp:
+                            st.session_state["puts_vendidas"] = conteudo_imp["puts_vendidas"]
+                        salvar_estado_supabase()
+                        executar_varredura_unificada()
+                        st.rerun()
+                except Exception as err_imp:
+                    st.error(f"Arquivo inválido: {err_imp}")
+
 
 
 aba_grafico, aba_scanner, aba_subplots, aba_mercado, aba_noticias, aba_alertas, aba_opcoes, aba_fundamentos, aba_guia = st.tabs([
@@ -1503,6 +1642,7 @@ with aba_alertas:
                     "mon_ema_9_21": mon_9_21,
                     "mon_ema_17_72": mon_17_72,
                 }
+                salvar_estado_supabase()  # <-- ADICIONAR AQUI (Ponto 4A)
                 st.rerun()
 
     # --- 2. ALERTAS PERSONALIZADOS DE PREÇO-ALVO ---
@@ -1524,6 +1664,7 @@ with aba_alertas:
                     "condicao": simbolo_cond,
                     "alvo": float(alvo_preco),
                 })
+                salvar_estado_supabase()  # <-- ADICIONAR AQUI (Ponto 4B)
                 st.rerun()
 
         if st.session_state["alertas_preco"]:
@@ -1538,6 +1679,7 @@ with aba_alertas:
                 )
                 if col_ap_del.button("🗑️ Remover", key=f"del_ap_{idx_ap}", width="stretch"):
                     st.session_state["alertas_preco"].pop(idx_ap)
+                    salvar_estado_supabase()  # <-- ADICIONAR AQUI (Ponto 4C)
                     st.rerun()
 
     st.divider()
@@ -2105,7 +2247,6 @@ with aba_opcoes:
                 key=f"dp_qt_{ativo_op}_{qtd_opcoes}",
             )
 
-
         if st.button("💾 Adicionar Operação à Carteira", width="stretch", key="btn_add_put_carteira"):
             letra_mes = LETRAS_PUT_B3.get(op_venc.month, "X")
             cod_opcao = f"{op_ativo[:4]}{letra_mes}{int(round(op_strike * 100))}"
@@ -2117,6 +2258,7 @@ with aba_opcoes:
                 "Premio_Rec": float(op_premio),
                 "Qtd": int(op_qtd),
             })
+            salvar_estado_supabase()  # <-- ADICIONAR AQUI (Ponto 5)
             st.rerun()
 
     if st.session_state["puts_vendidas"]:
@@ -2227,6 +2369,7 @@ with aba_opcoes:
             if st.button("🗑️ Encerrar", width="stretch", key="btn_enc_put"):
                 idx_remover = int(sel_encerrar.split(".").pop(0)) - 1
                 st.session_state["puts_vendidas"].pop(idx_remover)
+                salvar_estado_supabase()  # <-- ADICIONAR AQUI (Ponto 6)
                 st.rerun()
     else:
         st.info("Nenhuma venda de Put registrada nesta sessão. Abra **➕ Registrar Nova Venda de Put** acima para acompanhar suas posições.")

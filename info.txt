@@ -1,1 +1,1 @@
-app5X_brapi_carteira.py  ==> app_v01.py
+app5Z_brapi_supabase.py  ==> app_v01.py
