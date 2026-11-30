@@ -6,6 +6,7 @@ import streamlit as st
 import pandas as pd
 import requests
 from lightweight_charts_v5 import lightweight_charts_v5_component
+import streamlit.components.v1 as components
 
 
 # Imports e função de busca de notícias
@@ -293,10 +294,32 @@ st.markdown(
             color: #4DA6FF !important;
             text-decoration: underline !important;
         }
+        /* Fixa a barra de abas no topo da tela sem travar a rolagem da página */
+        div[data-testid="stTabs"] [role="tablist"] {
+            position: fixed !important;
+            top: 2.85rem !important;
+            left: 21rem !important;
+            right: 0 !important;
+            background-color: #0E1117 !important;
+            z-index: 999 !important;
+            padding: 8px 2rem 4px 2rem !important;
+            border-bottom: 1px solid #2A2E39 !important;
+            transition: left 0.2s ease !important;
+        }
+        /* Ajusta a largura automaticamente se a Watchlist (Sidebar) for recolhida */
+        body:has(section[data-testid="stSidebar"][aria-expanded="false"]) div[data-testid="stTabs"] [role="tablist"] {
+            left: 0 !important;
+        }
+        /* Cria respiro no topo dos painéis para o título não ficar escondido atrás da barra fixa */
+        div[data-testid="stTabs"] [role="tabpanel"] {
+            padding-top: 2.8rem !important;
+        }
     </style>
     """,
     unsafe_allow_html=True,
 )
+
+
 
 MEU_TOKEN_BRAPI = st.secrets.get("BRAPI_TOKEN", "")
 
@@ -368,19 +391,30 @@ def carregar_dados_brapi(ticker: str, periodo: str, intervalo: str, token: str =
 
 
 
-
 import json
 
+# Como o app agora carrega a carteira_b3 salva automaticamente no Supabase em tempo real,
+# quando quiser voltar para os 29 ativos no futuro, basta descomentar a lista completa,
+# comentar a reduzida e clicar novamente em ↩️ Padrão, no ⚙️ Gerenciar Watchlist B3 para carregar a nova lista
+
+# --- LISTA COMPLETA DE PRODUÇÃO (29 ATIVOS) ---
+# LISTA_CARTEIRA_PADRAO = [
+#     "BOVA11", "B3SA3", "BBAS3", "BBDC4", "BEEF3", "BPAC11", "BRAV3",
+#     "CMIN3", "CSNA3", "CYRE3", "DIRR3", "EGIE3", "EQTL3", "GGBR4",
+#     "HYPE3", "ITUB4", "KLBN11", "MBRF3", "MRVE3", "PETR4", "PRIO3",
+#     "RADL3", "RENT3", "SMAL11", "USIM5", "VALE3", "VAMO3", "VBBR3", "WEGE3",
+# ]
+
+# --- LISTA REDUZIDA DE DESENVOLVIMENTO (6 ATIVOS) ---
 LISTA_CARTEIRA_PADRAO = [
-    "BOVA11", "B3SA3", "BBAS3", "BBDC4", "BEEF3", "BPAC11", "BRAV3",
-    "CMIN3", "CSNA3", "CYRE3", "DIRR3", "EGIE3", "EQTL3", "GGBR4",
-    "HYPE3", "ITUB4", "KLBN11", "MBRF3", "MRVE3", "PETR4", "PRIO3",
-    "RADL3", "RENT3", "SMAL11", "USIM5", "VALE3", "VAMO3", "VBBR3", "WEGE3",
+    "BOVA11", "BBAS3", "ITUB4", "MRVE3", "PETR4", "VALE3",
 ]
+
 
 SUPABASE_URL = st.secrets.get("SUPABASE_URL", "").rstrip("/")
 SUPABASE_KEY = st.secrets.get("SUPABASE_KEY", "")
 
+# Supabase salva as alterações automaticamente em tempo real
 def _supabase_headers() -> dict:
     return {
         "apikey": SUPABASE_KEY,
@@ -474,12 +508,8 @@ if "puts_vendidas" not in st.session_state:
 LISTA_CARTEIRA_B3 = st.session_state["carteira_b3"]
 
 
-
-
-
-
 if "ativo_selecionado" not in st.session_state:
-    st.session_state["ativo_selecionado"] = "BOVA11"
+    st.session_state["ativo_selecionado"] = "PETR4"
 
 
 @st.cache_data(ttl=21600, show_spinner=False)
@@ -610,14 +640,43 @@ token_brapi = MEU_TOKEN_BRAPI
 
 def executar_varredura_unificada():
     resultados_scan, dados_grade, erros_scan = [], [], []
-    barra = st.progress(0, text="Iniciando varredura unificada da carteira...")
+    total_ativos = max(1, len(LISTA_CARTEIRA_B3))
+    inicio_varredura = time.time()
+
+    # Estimativa inicial (~0,45s por ativo na 1ª iteração, ajustada depois pelo tempo real)
+    tempo_est_inicial = max(1, round(total_ativos * 0.45))
+    barra = st.progress(
+        0,
+        text=f"⏳ Carregando carteira (0/{total_ativos}) • Tempo restante estimado: ~{tempo_est_inicial}s...",
+    )
 
     for idx, ticker_scan in enumerate(LISTA_CARTEIRA_B3):
-        barra.progress(
-            (idx + 1) / len(LISTA_CARTEIRA_B3),
-            text=f"Buscando {ticker_scan} ({idx + 1}/{len(LISTA_CARTEIRA_B3)})...",
-        )
+        if idx > 0:
+            decorrido = time.time() - inicio_varredura
+            media_por_ativo = decorrido / idx
+            restante_seg = max(1, round(media_por_ativo * (total_ativos - idx)))
+            texto_barra = (
+                f"⏳ Carregando {ticker_scan} ({idx + 1}/{total_ativos}) • "
+                f"Faltam ~{restante_seg}s..."
+            )
+        else:
+            texto_barra = (
+                f"⏳ Carregando {ticker_scan} (1/{total_ativos}) • "
+                f"Faltam ~{tempo_est_inicial}s..."
+            )
+
+        barra.progress((idx + 1) / total_ativos, text=texto_barra)
         df_s, err_s = carregar_dados_brapi(ticker_scan, "3mo", "1d", token_brapi)
+
+
+        # Captura a URL do logo oficial da empresa direto do cache da Brapi
+        logo_url = ""
+        try:
+            dados_brutos = _requisitar_brapi(ticker_scan, "3mo", "1d", token_brapi)
+            logo_url = dados_brutos.get("results", [{}])[0].get("logourl", "")
+        except Exception:
+            pass
+
 
         if not df_s.empty and len(df_s) >= 4:
             ult, pen = df_s.iloc[-1], df_s.iloc[-2]
@@ -683,6 +742,7 @@ def executar_varredura_unificada():
                 "EMA 9/21 (3D)": sinal_ema_curta,
                 "EMA 17/72 (3D)": sinal_ema,
                 "Vol. vs MM20": alerta_vol,
+                "Logo": logo_url,
             })
 
             # 2. Alimenta Aba 3 (Grade de Subplots)
@@ -717,8 +777,8 @@ def executar_varredura_unificada():
 
         time.sleep(0.15)
 
-
     barra.empty()
+    st.toast(f"Carteira carregada em {time.time() - inicio_varredura:.1f}s!", icon="✅")
     st.session_state["df_scanner"] = pd.DataFrame(resultados_scan)
     st.session_state["dados_grade_3m"] = dados_grade
     st.session_state["erros_scanner"] = erros_scan
@@ -756,6 +816,15 @@ with st.sidebar:
     mapa_cotacoes = {}
     mapa_badges_wl = {}
     cfg_a = st.session_state["cfg_alertas"]
+
+
+    # Mapeia os logos
+    mapa_logos = {}
+    if "df_scanner" in st.session_state and not st.session_state["df_scanner"].empty:
+        if "Logo" in st.session_state["df_scanner"].columns:
+            mapa_logos = dict(zip(st.session_state["df_scanner"]["Ativo"], st.session_state["df_scanner"]["Logo"]))
+
+
 
     # Mapeia alvos de preço atingidos
     alvos_atingidos = set()
@@ -842,6 +911,31 @@ with st.sidebar:
             reverse=reverso_wl,
         )
 
+
+
+    # Injeta os logos da Brapi diretamente dentro de cada botão da Watchlist via CSS
+    regras_css_logos = [
+        """
+        [data-testid="stSidebar"] div[data-testid="stHorizontalBlock"]:not(:has(button[kind="tertiary"])) button {
+            padding-left: 28px !important;
+            justify-content: flex-start !important;
+            background-repeat: no-repeat !important;
+            background-position: 6px center !important;
+            background-size: 16px 16px !important;
+        }
+        """
+    ]
+    for tk_css, url_css in mapa_logos.items():
+        if url_css:
+            regras_css_logos.append(
+                f'[data-testid="stSidebar"] .st-key-wl_{tk_css} button {{ background-image: url("{url_css}") !important; }}'
+            )
+
+    st.markdown(f"<style>{''.join(regras_css_logos)}</style>", unsafe_allow_html=True)
+
+
+
+
     for ticker_w in lista_watchlist:
         col_tk, col_pr, col_vr = st.columns([1.15, 0.85, 0.95])
 
@@ -852,6 +946,8 @@ with st.sidebar:
             if st.button(rotulo_btn, key=f"wl_{ticker_w}", type=destaque, width="stretch"):
                 st.session_state["ativo_selecionado"] = ticker_w
                 st.rerun()
+
+
 
         if ticker_w in mapa_cotacoes:
             preco_w, var_w = mapa_cotacoes[ticker_w]
@@ -915,16 +1011,26 @@ with st.sidebar:
                 st.rerun()
 
 
+
     # Painel de Exportação e Importação de Backup (.json) na Sidebar
-    with st.expander("☁️ Backup & Sincronização (Supabase)", expanded=False):
-        status_nuvem = "🟢 Conectado" if (SUPABASE_URL and SUPABASE_KEY) else "🟡 Offline (apenas sessão)"
-        st.caption(f"Status do Banco: **{status_nuvem}**")
+    # 1. Bloco focado apenas na conexão em tempo real com o Supabase (status visível no título)
+    conectado_supa = bool(SUPABASE_URL and SUPABASE_KEY)
+    titulo_supa = "☁️ Supabase: 🟢 Conectado" if conectado_supa else "☁️ Supabase: 🟡 Offline"
+
+    with st.expander(titulo_supa, expanded=False):
+        st.caption(
+            "Sincronização automática ativa (Watchlist, Alertas e Puts)."
+            if conectado_supa
+            else "Chaves não configuradas no secrets.toml (salvando apenas nesta sessão)."
+        )
 
         if st.button("🔄 Recarregar da Nuvem", key="btn_reload_supa", width="stretch"):
             st.session_state.pop("supabase_carregado", None)
             st.rerun()
 
-        # Exportar JSON completo (Watchlist + Alertas + Regras + Puts)
+
+    # 2. Bloco isolado para exportação e restauração manual via arquivo
+    with st.expander("💾 Backup Local (.JSON)", expanded=False):
         pacote_export = {
             "carteira_b3": st.session_state["carteira_b3"],
             "cfg_alertas": st.session_state["cfg_alertas"],
@@ -940,7 +1046,6 @@ with st.sidebar:
             width="stretch",
         )
 
-        # Importar JSON editado externamente
         arquivo_imp = st.file_uploader("Restaurar / Importar (.JSON):", type=["json"], key="up_json_supa")
         if arquivo_imp is not None:
             if st.button("📤 Aplicar Arquivo Importado", key="btn_apply_json", width="stretch"):
@@ -963,7 +1068,7 @@ with st.sidebar:
 
 
 
-aba_grafico, aba_scanner, aba_subplots, aba_mercado, aba_noticias, aba_alertas, aba_opcoes, aba_fundamentos, aba_guia = st.tabs([
+aba_grafico, aba_scanner, multi_graficos, aba_mercado, aba_noticias, aba_alertas, aba_opcoes, aba_fundamentos, aba_guia = st.tabs([
     "📈 GRÁFICO",
     "🔍 SCANNER",
     "🗂️ MULTI-GRÁFICOS",
@@ -976,27 +1081,90 @@ aba_grafico, aba_scanner, aba_subplots, aba_mercado, aba_noticias, aba_alertas, 
 ])
 
 
+
+# Reseta a rolagem para o topo sempre que o usuário clicar em uma aba
+components.html(
+    """
+    <script>
+        const doc = window.parent.document;
+        const abas = doc.querySelectorAll('div[data-testid="stTabs"] [role="tab"]');
+        abas.forEach(aba => {
+            if (!aba.dataset.scrollBound) {
+                aba.dataset.scrollBound = "true";
+                aba.addEventListener('click', () => {
+                    const containers = [
+                        doc.querySelector('[data-testid="stAppViewContainer"]'),
+                        doc.querySelector('[data-testid="stMain"]'),
+                        doc.documentElement,
+                        doc.body
+                    ];
+                    containers.forEach(el => {
+                        if (el) el.scrollTo({ top: 0, behavior: 'instant' });
+                    });
+                });
+            }
+        });
+    </script>
+    """,
+    height=0,
+)
+
+
+
+
 #########################################################################################################
 
 
 with aba_grafico:
     ativo = st.session_state["ativo_selecionado"]
 
-    # Controles do Gráfico Individual (sincronizado com a Watchlist B3)
-    with st.container(border=True):
-        c_tf, c_per = st.columns(2)
+    # Barra única e compacta de controles (Timeframe, Período, Médias Móveis e Puts)
+    c_tf, c_per, c_med, c_put = st.columns([1.0, 1.05, 1.45, 0.85])
+    with c_tf:
+        mapa_timeframe = {"Diário (1D)": "1d", "Semanal (1S)": "1wk"}
+        tf_label = st.radio("Timeframe", list(mapa_timeframe.keys()), horizontal=True)
+        intervalo = mapa_timeframe[tf_label]
 
-        with c_tf:
-            mapa_timeframe = {"Diário (1D)": "1d", "Semanal (1S)": "1wk"}
-            tf_label = st.radio("Timeframe", list(mapa_timeframe.keys()), horizontal=True)
-            intervalo = mapa_timeframe[tf_label]
+    with c_per:
+        opcoes_periodo = ["3mo", "1y", "2y", "5y"]
+        periodo = st.radio("Período Histórico", opcoes_periodo, index=0, horizontal=True)
 
-        with c_per:
-            opcoes_periodo = ["3mo", "1y", "2y", "5y"]
-            periodo = st.radio("Período Histórico", opcoes_periodo, index=0, horizontal=True)
+    with c_med:
+        par_medias = st.radio(
+            "Médias Móveis:",
+            ["EMA 17 / 72", "EMA 9 / 21", "Ambas (9, 17, 21 e 72)"],
+            horizontal=True,
+        )
+
+    with c_put:
+        st.markdown("<div style='padding-top: 28px;'></div>", unsafe_allow_html=True)
+        mostrar_puts_graf = st.checkbox("🎯 Mostrar Puts", value=True, key="chk_mostrar_puts_graf")
+
 
     df, erro_api = carregar_dados_brapi(ativo, periodo, intervalo, token_brapi)
-    st.title(f"{ativo} - {tf_label} ({len(df)} pregões)")
+
+    # Título compacto com hierarquia visual + Logo oficial da empresa
+    logo_grafico = mapa_logos.get(ativo, "")
+    img_grafico_html = (
+        f'<img src="{logo_grafico}" width="34" height="34" '
+        f'style="border-radius: 5px; object-fit: cover; background: #1E222D; border: 1px solid #2A2E39;">'
+        if logo_grafico
+        else ""
+    )
+
+    st.markdown(
+        f"""
+        <div style="margin: 2px 0 10px 0; display: flex; align-items: center; gap: 12px;">
+            {img_grafico_html}
+            <div style="display: flex; align-items: baseline; gap: 10px;">
+                <span style="font-size: 1.85rem; font-weight: 700; color: #FAFAFA;">{ativo}</span>
+                <span style="font-size: 1.05rem; font-weight: 500; color: #8A93A6;">{tf_label} &nbsp;•&nbsp; ({len(df)} pregões)</span>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
 
     if df.empty:
         st.error(
@@ -1040,14 +1208,10 @@ with aba_grafico:
             else:
                 st.markdown("#### :gray[Zona Neutra]")
 
-    st.divider()
 
-    # Seletor visual de Médias Móveis na Aba 1
-    par_medias = st.radio(
-        "Médias Móveis no Gráfico:",
-        ["EMA 17 / 72", "EMA 9 / 21", "Ambas (9, 17, 21 e 72)"],
-        horizontal=True,
-    )
+  # Pequeno respiro entre os cards superiores e o gráfico
+    st.markdown('<div style="margin-top: 10px;"></div>', unsafe_allow_html=True)  
+
 
     # Agrega OHLC real (open=first, high=max, low=min, close=last) para enquadrar 2y e 5y sem distorcer máximas/mínimas
     passo_visual = 1
@@ -1100,6 +1264,65 @@ with aba_grafico:
             {"type": "Line", "data": ema_21_data, "options": {"color": "#FFD54F", "lineWidth": 1, "title": "EMA 21"}},
         ])
 
+
+
+
+
+
+
+
+    # --- SOBREPOSIÇÃO DAS PUTS VENDIDAS EM ANDAMENTO DO ATIVO SELECIONADO ---
+    puts_do_ativo = [
+        p for p in st.session_state.get("puts_vendidas", [])
+        if p.get("Ativo") == ativo
+    ]
+
+    if mostrar_puts_graf and puts_do_ativo and not df_plot.empty:
+        tempos_graf = df_plot["time"].tolist()
+        for p_graf in puts_do_ativo:
+            strike_g = float(p_graf["Strike"])
+            premio_g = float(p_graf["Premio_Rec"])
+            breakeven_g = round(strike_g - premio_g, 2)
+            cod_g = p_graf.get("Codigo", "PUT")
+            venc_g = datetime.strptime(p_graf["Vencimento"], "%Y-%m-%d").strftime("%d/%m")
+
+            linha_strike = [{"time": t, "value": strike_g} for t in tempos_graf]
+            linha_be = [{"time": t, "value": breakeven_g} for t in tempos_graf]
+
+            series_principal.extend([
+                {
+                    "type": "Line",
+                    "data": linha_strike,
+                    "options": {
+                        "color": "#FFA726",
+                        "lineWidth": 2,
+                        "lineStyle": 2,  # Tracejada (Strike)
+                        "priceLineVisible": False,
+                        "lastValueVisible": True,
+                        "crosshairMarkerVisible": False,
+                        "title": f"st {cod_g} ({venc_g})",
+                    },
+                },
+                {
+                    "type": "Line",
+                    "data": linha_be,
+                    "options": {
+                        "color": "#00E5FF",
+                        "lineWidth": 1,
+                        "lineStyle": 3,  # Pontilhada (Breakeven)
+                        "priceLineVisible": False,
+                        "lastValueVisible": True,
+                        "crosshairMarkerVisible": False,
+                        "title": f"be {cod_g}",
+                    },
+                },
+            ])
+
+
+
+
+
+
     df_rsi = df_plot.dropna(subset=["RSI"])
     rsi_data = [{"time": r["time"], "value": float(r["RSI"])} for _, r in df_rsi.iterrows()]
     linha_70 = [{"time": r["time"], "value": 70.0} for _, r in df_rsi.iterrows()]
@@ -1111,10 +1334,8 @@ with aba_grafico:
     }
 
 
-
-
     lightweight_charts_v5_component(
-        name=f"brapi_{ativo}_{intervalo}_{periodo}_{par_medias}",
+        name=f"brapi_{ativo}_{intervalo}_{periodo}_{par_medias}_{mostrar_puts_graf}_{len(puts_do_ativo)}",
         charts=[
             {
                 "chart": layout_base,
@@ -1215,11 +1436,11 @@ with aba_scanner:
 #########################################################################################################
 
 
-with aba_subplots:
+with multi_graficos:
     st.title("Visão Geral - 3 Meses (Diário)")
     st.caption(f"Exibe os **{len(LISTA_CARTEIRA_B3)} ativos** em **3mo** (timeframe **1d**) com variação diária e IFR (14). Para atualizar os dados, use o botão na barra lateral.")
 
-    col_filt_sub, col_ord_sub = st.columns(2)
+    col_filt_sub, col_ord_sub, col_put_sub = st.columns([1.4, 1.5, 0.75])
     with col_filt_sub:
         filtro_ifr_grade = st.radio(
             "Filtrar gráficos por IFR:",
@@ -1232,6 +1453,10 @@ with aba_subplots:
             ["Alfabética (A-Z)", "Maior Alta (Dia)", "Maior Queda (Dia)", "Menor IFR (Sobrevenda)"],
             horizontal=True,
         )
+    with col_put_sub:
+        st.markdown("<div style='padding-top: 28px;'></div>", unsafe_allow_html=True)
+        mostrar_puts_sub = st.checkbox("🎯 Mostrar Puts", value=True, key="chk_mostrar_puts_sub")
+
 
     if "dados_grade_3m" in st.session_state and st.session_state["dados_grade_3m"]:
         lista_exibicao = list(st.session_state["dados_grade_3m"])
@@ -1269,6 +1494,40 @@ with aba_subplots:
             st.info(f"Nenhum ativo encontrado com o filtro **{filtro_ifr_grade}** no momento.")
 
         num_colunas = 3
+
+        # Gera CSS usando a classe exata (.st-key-box_sub_TICKER) que o Streamlit cria automaticamente
+        # Gera marca d'água tipográfica com o código do ativo no centro de cada gráfico (estilo TradingView)
+        regras_css_sub = [
+            """
+            div[class*="st-key-box_sub_"] {
+                position: relative;
+            }
+            div[class*="st-key-box_sub_"]::after {
+                position: absolute;
+                top: 56%;
+                left: 50%;
+                transform: translate(-50%, -50%);
+                font-size: 2.35rem;
+                font-weight: 800;
+                letter-spacing: 0.06em;
+                color: rgba(255, 255, 255, 0.08);
+                pointer-events: none;
+                user-select: none;
+                z-index: 10;
+            }
+            """
+        ]
+        for item_g in lista_exibicao:
+            tk_g = item_g["ativo"]
+            if item_g["candles"]:
+                regras_css_sub.append(
+                    f'.st-key-box_sub_{tk_g}::after {{ content: "{tk_g}"; }}'
+                )
+
+        st.markdown(f"<style>{''.join(regras_css_sub)}</style>", unsafe_allow_html=True)
+
+
+        num_colunas = 3
         for i in range(0, len(lista_exibicao), num_colunas):
             cols = st.columns(num_colunas)
             for j in range(num_colunas):
@@ -1277,49 +1536,125 @@ with aba_subplots:
                     ticker_atual = item["ativo"]
 
                     with cols[j]:
-                        if item["candles"]:
-                            var = item["var_diaria"]
-                            rsi = item["rsi"]
-                            cor_var = "green" if var >= 0 else "red"
-                            
-                            # Destaca o IFR se estiver em sobrecompra (>=70) ou sobrevenda (<=30)
-                            if rsi >= 70:
-                                texto_ifr = f":red[IFR: {rsi:.1f}]"
-                            elif rsi <= 30:
-                                texto_ifr = f":green[IFR: {rsi:.1f}]"
-                            else:
-                                texto_ifr = f"IFR: {rsi:.1f}"
+                        with st.container(key=f"box_sub_{ticker_atual}"):
+                            if item["candles"]:
+                                var = item["var_diaria"]
+                                rsi = item["rsi"]
+                                cor_var = "green" if var >= 0 else "red"
 
-                            st.markdown(
-                                f"**{ticker_atual}** | R$ {item['preco_fim']:.2f} :{cor_var}[**({var:+.2f}%)**] | {texto_ifr}"
-                            )
+                                if rsi >= 70:
+                                    texto_ifr = f":red[IFR: {rsi:.1f}]"
+                                elif rsi <= 30:
+                                    texto_ifr = f":green[IFR: {rsi:.1f}]"
+                                else:
+                                    texto_ifr = f"IFR: {rsi:.1f}"
 
-                            lightweight_charts_v5_component(
-                                name=f"subplot_3m_{ticker_atual}",
-                                charts=[
+
+                                cor_var_hex = "#26A69A" if var >= 0 else "#EF5350"
+
+                                # Destaca o IFR se estiver em sobrecompra (>=70) ou sobrevenda (<=30)
+                                if rsi >= 70:
+                                    cor_ifr_hex = "#EF5350"
+                                elif rsi <= 30:
+                                    cor_ifr_hex = "#26A69A"
+                                else:
+                                    cor_ifr_hex = "#D1D4DC"
+
+                                url_logo_sub = mapa_logos.get(ticker_atual, "")
+                                img_sub_html = (
+                                    f'<img src="{url_logo_sub}" width="18" height="18" '
+                                    f'style="border-radius: 3px; object-fit: contain; flex-shrink: 0;">'
+                                    if url_logo_sub
+                                    else ""
+                                )
+
+                                st.markdown(
+                                    f"""
+                                    <div style="display: flex; align-items: center; gap: 6px; font-size: 0.92rem; margin-bottom: 4px; flex-wrap: wrap;">
+                                        {img_sub_html}
+                                        <span style="font-weight: 700; color: #FAFAFA;">{ticker_atual}</span>
+                                        <span style="color: #6C7386;">|</span>
+                                        <span style="color: #E2E8F0;">R$ {item['preco_fim']:.2f}</span>
+                                        <span style="font-weight: 700; color: {cor_var_hex};">({var:+.2f}%)</span>
+                                        <span style="color: #6C7386;">|</span>
+                                        <span style="font-weight: 600; color: {cor_ifr_hex};">IFR: {rsi:.1f}</span>
+                                    </div>
+                                    """,
+                                    unsafe_allow_html=True,
+                                )
+
+
+                                series_sub = [
                                     {
-                                        "chart": layout_subplot,
-                                        "height": 260,
-                                        "series": [
+                                        "type": "Candlestick",
+                                        "data": item["candles"],
+                                        "options": {
+                                            "upColor": "#26A69A",
+                                            "downColor": "#EF5350",
+                                            "borderVisible": False,
+                                            "wickUpColor": "#26A69A",
+                                            "wickDownColor": "#EF5350",
+                                        },
+                                    },
+                                ]
+
+                                puts_sub_ativo = [
+                                    p for p in st.session_state.get("puts_vendidas", [])
+                                    if p.get("Ativo") == ticker_atual
+                                ]
+
+                                if mostrar_puts_sub and puts_sub_ativo:
+                                    tempos_sub = [c["time"] for c in item["candles"]]
+                                    for p_sub in puts_sub_ativo:
+                                        strike_s = float(p_sub["Strike"])
+                                        breakeven_s = round(strike_s - float(p_sub["Premio_Rec"]), 2)
+                                        cod_s = p_sub.get("Codigo", "PUT")
+
+                                        series_sub.extend([
                                             {
-                                                "type": "Candlestick",
-                                                "data": item["candles"],
+                                                "type": "Line",
+                                                "data": [{"time": t, "value": strike_s} for t in tempos_sub],
                                                 "options": {
-                                                    "upColor": "#26A69A",
-                                                    "downColor": "#EF5350",
-                                                    "borderVisible": False,
-                                                    "wickUpColor": "#26A69A",
-                                                    "wickDownColor": "#EF5350",
+                                                    "color": "#FFA726",
+                                                    "lineWidth": 1,
+                                                    "lineStyle": 2,
+                                                    "priceLineVisible": False,
+                                                    "lastValueVisible": True,
+                                                    "crosshairMarkerVisible": False,
+                                                    "title": f"st {cod_s}",
                                                 },
                                             },
-                                        ],
-                                    }
-                                ],
-                                height=260,
-                            )
-                        else:
-                            st.markdown(f"**{ticker_atual}**")
-                            st.warning(f"Indisponível: {item['erro']}")
+                                            {
+                                                "type": "Line",
+                                                "data": [{"time": t, "value": breakeven_s} for t in tempos_sub],
+                                                "options": {
+                                                    "color": "#00E5FF",
+                                                    "lineWidth": 1,
+                                                    "lineStyle": 3,
+                                                    "priceLineVisible": False,
+                                                    "lastValueVisible": True,
+                                                    "crosshairMarkerVisible": False,
+                                                    "title": f"be {cod_s}",
+                                                },
+                                            },
+                                        ])
+
+                                lightweight_charts_v5_component(
+                                    name=f"subplot_3m_{ticker_atual}_{mostrar_puts_sub}_{len(puts_sub_ativo)}",
+                                    charts=[
+                                        {
+                                            "chart": layout_subplot,
+                                            "height": 260,
+                                            "series": series_sub,
+                                        }
+                                    ],
+                                    height=260,
+                                )
+                            else:
+                                st.markdown(f"**{ticker_atual}**")
+                                st.warning(f"Indisponível: {item['erro']}")
+
+
     else:
         st.info("Nenhum dado carregado no momento. Clique em **🔄 Atualizar Cotações** na barra lateral.")
         erros_iniciais = st.session_state.get("erros_scanner", [])
@@ -1530,6 +1865,289 @@ with aba_mercado:
                         )
                     else:
                         st.warning("Histórico da taxa DI indisponível no Banco Central.")
+
+
+
+
+
+    st.divider()
+
+    # --- 4. MAPA DE CALOR & RANKING DE VARIAÇÃO DIÁRIA ---
+    st.subheader("🗺️ Variação Diária da Watchlist B3")
+
+    if "df_scanner" in st.session_state and not st.session_state["df_scanner"].empty:
+        modo_visual_hm = st.radio(
+            "Modo de visualização:",
+            ["🗺️ Heatmap", "📊 Barras Horizontais", "📶 Colunas Verticais"],
+            index=2,
+            horizontal=True,
+            label_visibility="collapsed",
+            key="radio_modo_visual_hm",
+        )
+
+
+        df_hm = st.session_state["df_scanner"][["Ativo", "Fechamento (R$)", "Variação (%)", "RSI (14)"]].copy()
+
+        # Peso proporcional à intensidade da variação diária (%) com piso mínimo para ativos estáveis
+        df_hm["peso"] = df_hm["Variação (%)"].abs().clip(lower=0.15)
+        df_hm["Variação_Abs"] = df_hm["Variação (%)"].abs()
+        df_hm = df_hm.sort_values("Variação (%)", ascending=True).reset_index(drop=True)
+
+        # Paleta oficial de 7 degraus do TradingView (-4.25% a +4.25%)
+        escala_tv = alt.Scale(
+            domain=[-4.25, -1.75, -0.25, 0.0, 0.25, 1.75, 4.25],
+            range=["#B22833", "#7C1E26", "#491E24", "#262932", "#18422C", "#15693B", "#089950"],
+            interpolate="rgb",
+            clamp=True,
+        )
+
+        max_abs_var = max(float(df_hm["Variação_Abs"].max()), 1.0) * 1.15
+
+        if modo_visual_hm == "🗺️ Heatmap":
+            # Algoritmo Squarified Treemap em Python puro (gera retângulos x, y, x2, y2 normalizados 0..1000)
+            def calcular_treemap_rects(pesos: list[float], largura: float = 1000.0, altura: float = 480.0):
+                total = sum(pesos)
+                if total <= 0:
+                    return []
+                areas = [p * (largura * altura) / total for p in pesos]
+                rects = []
+
+                def pior_aspecto(linha_areas: list[float], lado_menor: float) -> float:
+                    if not linha_areas or lado_menor <= 0:
+                        return float("inf")
+                    s = sum(linha_areas)
+                    s2 = s * s
+                    l2 = lado_menor * lado_menor
+                    return max((l2 * max(linha_areas)) / s2, s2 / (l2 * min(linha_areas)))
+
+                def empacotar(itens_area: list[float], x: float, y: float, w: float, h: float):
+                    if not itens_area:
+                        return
+                    if len(itens_area) == 1:
+                        rects.append((x, y, x + w, y + h))
+                        return
+
+                    lado_menor = min(w, h)
+                    linha = [itens_area[0]]
+                    idx = 1
+                    while idx < len(itens_area):
+                        cand = linha + [itens_area[idx]]
+                        if pior_aspecto(cand, lado_menor) <= pior_aspecto(linha, lado_menor):
+                            linha = cand
+                            idx += 1
+                        else:
+                            break
+
+                    soma_linha = sum(linha)
+                    if w >= h:
+                        larg_col = soma_linha / h if h > 0 else 0
+                        cy = y
+                        for a in linha:
+                            alt_item = a / larg_col if larg_col > 0 else 0
+                            rects.append((x, cy, x + larg_col, cy + alt_item))
+                            cy += alt_item
+                        empacotar(itens_area[idx:], x + larg_col, y, max(0.0, w - larg_col), h)
+                    else:
+                        alt_lin = soma_linha / w if w > 0 else 0
+                        cx = x
+                        for a in linha:
+                            larg_item = a / alt_lin if alt_lin > 0 else 0
+                            rects.append((cx, y, cx + larg_item, y + alt_lin))
+                            cx += larg_item
+                        empacotar(itens_area[idx:], x, y + alt_lin, w, max(0.0, h - alt_lin))
+
+                empacotar(areas, 0.0, 0.0, largura, altura)
+                return rects
+
+            coords = calcular_treemap_rects(df_hm["peso"].tolist(), largura=1000.0, altura=480.0)
+            df_hm["x"] = [c[0] for c in coords]
+            df_hm["y"] = [c[1] for c in coords]
+            df_hm["x2"] = [c[2] for c in coords]
+            df_hm["y2"] = [c[3] for c in coords]
+            df_hm["cx"] = (df_hm["x"] + df_hm["x2"]) / 2.0
+            df_hm["cy"] = (df_hm["y"] + df_hm["y2"]) / 2.0
+            df_hm["larg_bloco"] = df_hm["x2"] - df_hm["x"]
+            df_hm["alt_bloco"] = df_hm["y2"] - df_hm["y"]
+
+            df_hm["rotulo_var"] = df_hm.apply(
+                lambda r: f"{r['Variação (%)']:+.2f}%" if (r["larg_bloco"] >= 55 and r["alt_bloco"] >= 36) else "",
+                axis=1,
+            )
+            df_hm["rotulo_tk"] = df_hm.apply(
+                lambda r: r["Ativo"] if (r["larg_bloco"] >= 45 and r["alt_bloco"] >= 22) else "",
+                axis=1,
+            )
+
+            base_tv = alt.Chart(df_hm).encode(
+                tooltip=[
+                    alt.Tooltip("Ativo:N", title="Ativo"),
+                    alt.Tooltip("Fechamento (R$):Q", title="Cotação (R$)", format=",.2f"),
+                    alt.Tooltip("Variação (%):Q", title="Variação Dia (%)", format="+.2f"),
+                    alt.Tooltip("RSI (14):Q", title="IFR (14)", format=".1f"),
+                ]
+            )
+
+            retangulos_tv = base_tv.mark_rect(
+                stroke="#131722",
+                strokeWidth=2,
+                cornerRadius=0,
+            ).encode(
+                x=alt.X("x:Q", scale=alt.Scale(domain=[0, 1000]), axis=None),
+                y=alt.Y("y:Q", scale=alt.Scale(domain=[0, 480], reverse=True), axis=None),
+                x2="x2:Q",
+                y2="y2:Q",
+                color=alt.Color(
+                    "Variação (%):Q",
+                    scale=escala_tv,
+                    legend=alt.Legend(
+                        title="Var. %",
+                        orient="bottom",
+                        direction="horizontal",
+                        gradientLength=260,
+                        gradientThickness=10,
+                    ),
+                ),
+            )
+
+            df_grandes = df_hm[df_hm["larg_bloco"] >= 115].copy()
+            df_medios = df_hm[(df_hm["larg_bloco"] < 115) & (df_hm["larg_bloco"] >= 45)].copy()
+
+            camadas_tv = [retangulos_tv]
+
+            if not df_grandes.empty:
+                base_g = alt.Chart(df_grandes).encode(
+                    x=alt.X("cx:Q", scale=alt.Scale(domain=[0, 1000]), axis=None),
+                    y=alt.Y("cy:Q", scale=alt.Scale(domain=[0, 480], reverse=True), axis=None),
+                )
+                camadas_tv.append(
+                    base_g.mark_text(dy=-9, color="#FFFFFF", fontWeight="bold", fontSize=14).encode(text="rotulo_tk:N")
+                )
+                camadas_tv.append(
+                    base_g.mark_text(dy=10, color="#E2E8F0", fontWeight="normal", fontSize=12).encode(text="rotulo_var:N")
+                )
+
+            if not df_medios.empty:
+                base_m = alt.Chart(df_medios).encode(
+                    x=alt.X("cx:Q", scale=alt.Scale(domain=[0, 1000]), axis=None),
+                    y=alt.Y("cy:Q", scale=alt.Scale(domain=[0, 480], reverse=True), axis=None),
+                )
+                camadas_tv.append(
+                    base_m.mark_text(dy=-6, color="#FFFFFF", fontWeight="bold", fontSize=10).encode(text="rotulo_tk:N")
+                )
+                camadas_tv.append(
+                    base_m.mark_text(dy=7, color="#E2E8F0", fontWeight="normal", fontSize=9).encode(text="rotulo_var:N")
+                )
+
+            treemap_tv = (
+                alt.layer(*camadas_tv)
+                .properties(height=480)
+                .configure_view(strokeWidth=0)
+            )
+            st.altair_chart(treemap_tv, width="stretch")
+
+
+
+
+
+
+        elif modo_visual_hm == "📊 Barras Horizontais":
+            altura_barras = max(240, len(df_hm) * 28)
+            escala_x_bar_abs = alt.Scale(domain=[0.0, max_abs_var])
+
+            base_bar_abs = alt.Chart(df_hm).encode(
+                y=alt.Y(
+                    "Ativo:N",
+                    sort=df_hm["Ativo"].tolist(),
+                    title=None,
+                    axis=alt.Axis(labelFontWeight="bold", labelColor="#E2E8F0"),
+                ),
+                x=alt.X(
+                    "Variação_Abs:Q",
+                    title="Intensidade da Variação Diária (%)",
+                    scale=escala_x_bar_abs,
+                ),
+                tooltip=[
+                    alt.Tooltip("Ativo:N", title="Ativo"),
+                    alt.Tooltip("Fechamento (R$):Q", title="Cotação (R$)", format=",.2f"),
+                    alt.Tooltip("Variação (%):Q", title="Variação Dia (%)", format="+.2f"),
+                    alt.Tooltip("RSI (14):Q", title="IFR (14)", format=".1f"),
+                ],
+            )
+
+            barras_var_abs = base_bar_abs.mark_bar(
+                cornerRadiusTopRight=3,
+                cornerRadiusBottomRight=3,
+            ).encode(
+                color=alt.Color("Variação (%):Q", scale=escala_tv, legend=None)
+            )
+
+            rotulos_bar_abs = base_bar_abs.mark_text(
+                align="left",
+                dx=6,
+                color="#E2E8F0",
+                fontSize=11,
+                fontWeight="bold",
+            ).encode(
+                text=alt.Text("Variação (%):Q", format="+.2f")
+            )
+
+            grafico_barras_hm = (
+                alt.layer(barras_var_abs, rotulos_bar_abs)
+                .properties(height=altura_barras)
+                .configure_view(strokeWidth=0)
+            )
+            st.altair_chart(grafico_barras_hm, width="stretch")
+
+        else:  # 📶 Colunas Verticais
+            escala_y_abs = alt.Scale(domain=[0.0, max_abs_var])
+
+            base_col_abs = alt.Chart(df_hm).encode(
+                x=alt.X(
+                    "Ativo:N",
+                    sort=df_hm["Ativo"].tolist(),
+                    title=None,
+                    axis=alt.Axis(labelAngle=-45, labelFontWeight="bold", labelColor="#E2E8F0"),
+                ),
+                y=alt.Y(
+                    "Variação_Abs:Q",
+                    title="Intensidade da Variação (%)",
+                    scale=escala_y_abs,
+                ),
+                tooltip=[
+                    alt.Tooltip("Ativo:N", title="Ativo"),
+                    alt.Tooltip("Fechamento (R$):Q", title="Cotação (R$)", format=",.2f"),
+                    alt.Tooltip("Variação (%):Q", title="Variação Dia (%)", format="+.2f"),
+                    alt.Tooltip("RSI (14):Q", title="IFR (14)", format=".1f"),
+                ],
+            )
+
+            colunas_abs = base_col_abs.mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3).encode(
+                color=alt.Color("Variação (%):Q", scale=escala_tv, legend=None)
+            )
+
+            rotulos_col_abs = base_col_abs.mark_text(
+                baseline="bottom",
+                dy=-5,
+                color="#E2E8F0",
+                fontSize=11,
+                fontWeight="bold",
+            ).encode(
+                text=alt.Text("Variação (%):Q", format="+.2f")
+            )
+
+            grafico_colunas_abs = (
+                alt.layer(colunas_abs, rotulos_col_abs)
+                .properties(height=340)
+                .configure_view(strokeWidth=0)
+            )
+            st.altair_chart(grafico_colunas_abs, width="stretch")
+    else:
+        st.info("Aguardando leitura da Watchlist para montar o mapa de calor.")
+
+
+
+
+
 
 
 #########################################################################################################
@@ -1868,19 +2486,27 @@ with aba_alertas:
 #########################################################################################################
 
 
+
+
+
+
+
+
+
+
+
 with aba_opcoes:
     st.title("🎯 Bancada de Opções — Venda de Put (B3)")
     st.caption(
-        "Grade de Strikes OTM, precificação Black-Scholes, taxas anualizadas e simulador de payoff para geração de renda com Venda de Put."
+        "Simulador determinístico de Venda de Put, cálculo de taxas anualizadas, breakeven, rolagem e gestão de carteira."
     )
 
-    # Busca Selic vigente do Banco Central para taxa livre de risco (r)
     selic_op_dados = buscar_serie_bcb(432, dias_atras=60)
     taxa_selic_anual = (float(selic_op_dados[-1]["valor"]) / 100.0) if selic_op_dados else 0.1325
 
     # --- SEÇÃO 1: CONTROLES DO ATIVO E VENCIMENTO ---
     with st.container(border=True):
-        c_op1, c_op2, c_op3 = st.columns([1.2, 1.8, 1])
+        c_op1, c_op2 = st.columns([1.1, 1.9])
 
         with c_op1:
             idx_op = (
@@ -1898,7 +2524,6 @@ with aba_opcoes:
                 st.session_state["ativo_selecionado"] = ativo_op
                 st.rerun()
 
-
         lista_vencs = proximos_vencimentos_b3(4)
         with c_op2:
             rotulos_venc = [v["rotulo"] for v in lista_vencs]
@@ -1906,128 +2531,59 @@ with aba_opcoes:
             venc_info = next(v for v in lista_vencs if v["rotulo"] == venc_escolhido_rot)
 
         df_op, err_op = carregar_dados_brapi(ativo_op, "3mo", "1d", token_brapi)
-        if not df_op.empty and len(df_op) >= 15:
+        if not df_op.empty and len(df_op) >= 2:
             preco_spot = float(df_op.iloc[-1]["close"])
-            retornos_log = (df_op["close"] / df_op["close"].shift(1)).dropna().apply(math.log)
-            hv_anual = float(retornos_log.std() * math.sqrt(252)) * 100.0
         else:
             preco_spot = mapa_cotacoes.get(ativo_op, (30.0, 0.0))[0]
-            hv_anual = 32.0
-
-        with c_op3:
-            vol_usada = st.number_input(
-                "Volatilidade Implícita / HV (% a.a.):",
-                min_value=5.0,
-                max_value=200.0,
-                value=float(round(hv_anual, 1)),
-                step=1.0,
-                help="Preenchida automaticamente com a Volatilidade Histórica de 3 meses do ativo. Ajuste se a IV do book estiver maior.",
-            )
 
     # Cards de Contexto do Ativo-Objeto
     rsi_op_val = float(df_op.iloc[-1]["RSI"]) if (not df_op.empty and "RSI" in df_op.columns) else 50.0
-    o1, o2, o3, o4 = st.columns(4)
+    o1, o2, o3 = st.columns(3)
     o1.metric(f"Cotação {ativo_op}", f"R$ {preco_spot:.2f}", border=True)
-    o2.metric("Volatilidade Histórica (3M)", f"{hv_anual:.1f}% a.a.", border=True)
-    o3.metric("IFR (14) Atual", f"{rsi_op_val:.1f} pts", border=True)
-    o4.metric("Taxa Selic (Livre de Risco)", f"{taxa_selic_anual * 100:.2f}% a.a.", border=True)
+    o2.metric("IFR (14) Atual", f"{rsi_op_val:.1f} pts", border=True)
+    o3.metric("Taxa Selic (BCB)", f"{taxa_selic_anual * 100:.2f}% a.a.", border=True)
 
     st.divider()
 
-    # --- SEÇÃO 2: GRADE DE STRIKES OTM PARA VENDA DE PUT ---
-    st.subheader(f"📋 Grade de Strikes OTM — Série {venc_info['letra']} ({venc_info['data'].strftime('%d/%m/%Y')})")
-
-    T_anos = venc_info["dias_uteis"] / 252.0
-    sigma_dec = vol_usada / 100.0
-    raiz_ticker = ativo_op[:4]
-
-    # Gera 7 strikes OTM / ATM (-10% até 0% em passos de 0.50 ou 0.25 conforme o preço)
-    passo_strike = 0.25 if preco_spot < 15 else (0.50 if preco_spot < 50 else 1.00)
-    strike_atm = round(preco_spot / passo_strike) * passo_strike
-
-    linhas_grade_put = []
-    for degrau in range(0, 7):
-        k_strike = round(strike_atm - (degrau * passo_strike), 2)
-        if k_strike <= 0:
-            continue
-
-        dist_pct = ((k_strike - preco_spot) / preco_spot) * 100.0
-        bs = black_scholes_put(preco_spot, k_strike, T_anos, taxa_selic_anual, sigma_dec)
-        premio_est = bs["premio"]
-        taxa_operacao = (premio_est / k_strike) * 100.0
-        taxa_anualizada = ((1.0 + premio_est / k_strike) ** (252.0 / venc_info["dias_uteis"]) - 1.0) * 100.0
-        breakeven = k_strike - premio_est
-        desconto_total = ((breakeven - preco_spot) / preco_spot) * 100.0
-        codigo_ref = f"{raiz_ticker}{venc_info['letra']}{int(round(k_strike * 100))}"
-
-        linhas_grade_put.append({
-            "Ticker Ref.": codigo_ref,
-            "Strike (R$)": k_strike,
-            "Dist. Spot (%)": dist_pct,
-            "Prêmio Teórico (R$)": premio_est,
-            "Taxa / Strike (%)": taxa_operacao,
-            "Taxa Anual. (% a.a.)": taxa_anualizada,
-            "Breakeven (R$)": breakeven,
-            "Desconto Total (%)": desconto_total,
-            "Delta (Δ)": bs["delta"],
-            "Prob. Não-Exercício": bs["pop"],
-        })
-
-    df_grade_put = pd.DataFrame(linhas_grade_put)
-    st.dataframe(
-        df_grade_put,
-        width="stretch",
-        hide_index=True,
-        column_config={
-            "Strike (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
-            "Dist. Spot (%)": st.column_config.NumberColumn(format="%+.2f%%"),
-            "Prêmio Teórico (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
-            "Taxa / Strike (%)": st.column_config.NumberColumn(format="%.2f%%"),
-            "Taxa Anual. (% a.a.)": st.column_config.NumberColumn(format="%.1f%%"),
-            "Breakeven (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
-            "Desconto Total (%)": st.column_config.NumberColumn(format="%+.2f%%"),
-            "Delta (Δ)": st.column_config.NumberColumn(format="%.2f"),
-            "Prob. Não-Exercício": st.column_config.ProgressColumn(format="%.1f%%", min_value=0, max_value=100),
-        },
-    )
-
-    csv_grade_put = df_grade_put.to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig")
-    st.download_button(
-        label=f"📥 Baixar Grade de Strikes ({ativo_op} • Série {venc_info['letra']}) em CSV",
-        data=csv_grade_put,
-        file_name=f"opcoes_put_{ativo_op}_serie_{venc_info['letra']}.csv",
-        mime="text/csv",
-    )
-
-    st.divider()
-
-    # --- SEÇÃO 3: SIMULADOR DE POSIÇÃO & PAYOFF NO VENCIMENTO ---
+    # --- SEÇÃO 2: SIMULADOR DE VENDA DE PUT & PAYOFF NO VENCIMENTO ---
     st.subheader("🧮 Simulador de Venda de Put & Payoff no Vencimento")
+    st.caption("Informe o código da opção B3, o strike e o prêmio negociado.")
 
-    strikes_disp = [r["Strike (R$)"] for r in linhas_grade_put]
-    idx_k_padrao = min(2, len(strikes_disp) - 1) if strikes_disp else 0
+    cod_padrao_sim = f"{ativo_op[:4]}{venc_info['letra']}{int(round(preco_spot * 0.95 * 10))}"
 
-    sp1, sp2, sp3 = st.columns(3)
+    sp0, sp1, sp2, sp3 = st.columns([1.15, 1.0, 1.0, 1.0])
+    with sp0:
+        cod_sim = st.text_input(
+            "Código da Put (B3):",
+            value=cod_padrao_sim,
+            key=f"sim_cod_{ativo_op}_{venc_info['letra']}",
+        ).strip().upper()
     with sp1:
-        k_sim = st.selectbox("Strike da Put Vendida (R$):", strikes_disp, index=idx_k_padrao)
-    with sp2:
-        premio_sug_sim = next(
-            (r["Prêmio Teórico (R$)"] for r in linhas_grade_put if r["Strike (R$)"] == k_sim),
-            0.50,
-        )
-        premio_real = st.number_input(
-            "Prêmio Recebido no Book (R$ / ação):",
+        k_sim = st.number_input(
+            "Strike (R$):",
             min_value=0.01,
-            value=float(round(premio_sug_sim, 2)),
+            value=float(round(preco_spot * 0.95, 2)),
+            step=0.05,
+            format="%.2f",
+            key=f"sim_k_{ativo_op}",
+        )
+    with sp2:
+        premio_real = st.number_input(
+            "Prêmio Recebido (R$ / ação):",
+            min_value=0.01,
+            value=float(round(max(0.05, preco_spot * 0.025), 2)),
             step=0.01,
+            format="%.2f",
+            key=f"sim_premio_{ativo_op}_{k_sim}",
         )
     with sp3:
         qtd_opcoes = st.number_input(
-            "Quantidade de Opções Vendidas:",
+            "Quantidade Vendida:",
             min_value=100,
             max_value=100000,
             value=1000,
             step=100,
+            key=f"sim_qtd_{ativo_op}",
         )
 
     credito_total = premio_real * qtd_opcoes
@@ -2035,7 +2591,7 @@ with aba_opcoes:
     yield_operacao = (premio_real / k_sim) * 100.0
     yield_anual = ((1.0 + premio_real / k_sim) ** (252.0 / venc_info["dias_uteis"]) - 1.0) * 100.0
     pm_exercicio = k_sim - premio_real
-    iv_implicita = calcular_iv_put(premio_real, preco_spot, k_sim, T_anos, taxa_selic_anual)
+    margem_seguranca_k = ((preco_spot - k_sim) / preco_spot) * 100.0 if preco_spot > 0 else 0.0
 
     r1, r2, r3, r4 = st.columns(4)
     r1.metric(
@@ -2052,29 +2608,22 @@ with aba_opcoes:
         border=True,
     )
     r3.metric(
-        "Preço Médio se Exercido (Breakeven)",
+        "Breakeven (PM se Exercido)",
         f"R$ {pm_exercicio:.2f}",
         delta=f"{((pm_exercicio - preco_spot) / preco_spot) * 100:+.2f}% abaixo do spot",
         border=True,
     )
     r4.metric(
-        "Volatilidade Implícita (IV Book)",
-        f"{iv_implicita:.1f}% a.a.",
-        delta=f"HV 3M: {hv_anual:.1f}% a.a.",
+        "Distância Spot → Strike",
+        f"{margem_seguranca_k:+.2f}%",
+        delta="Proteção até o exercício" if margem_seguranca_k >= 0 else "Strike acima do spot (ITM)",
         delta_color="off",
         border=True,
     )
 
-    # Gráfico de Payoff no Vencimento com Linhas Verticais (Breakeven, Spot e ±1 Desvio Padrão)
-    vol_para_sigma = (iv_implicita / 100.0) if iv_implicita > 0 else sigma_dec
-    desvio_1_reais = preco_spot * vol_para_sigma * math.sqrt(T_anos)
-    sigma_inf = round(max(0.01, preco_spot - desvio_1_reais), 2)
-    sigma_sup = round(preco_spot + desvio_1_reais, 2)
-
-
-    # Centraliza o eixo X em torno do ponto médio entre Strike e Spot
+    # Gráfico de Payoff no Vencimento (Breakeven, Strike e Spot)
     centro_x = (k_sim + preco_spot) / 2.0
-    alcance_x = max(abs(sigma_sup - centro_x), abs(centro_x - sigma_inf), abs(preco_spot - k_sim) * 1.4, preco_spot * 0.08) * 1.15
+    alcance_x = max(abs(preco_spot - pm_exercicio) * 1.6, preco_spot * 0.12)
     faixa_min = round(max(0.01, centro_x - alcance_x), 2)
     faixa_max = round(centro_x + alcance_x, 2)
     passo_eixo = max(0.05, round((faixa_max - faixa_min) / 80, 2))
@@ -2091,37 +2640,21 @@ with aba_opcoes:
 
     df_payoff_alt = pd.DataFrame(pontos_payoff)
 
-    # Tabela de referências verticais (Desvio Padrão com linha mais fina)
     df_refs = pd.DataFrame([
-        {"preco": sigma_inf, "rotulo": f"-1σ (R$ {sigma_inf:.2f})", "cor": "#FFF243", "largura": 1.0},
-        {"preco": round(pm_exercicio, 2), "rotulo": f"Breakeven (R$ {pm_exercicio:.2f})", "cor": "#FC0000", "largura": 3.0},
-        {"preco": round(k_sim, 2), "rotulo": f"Strike (R$ {k_sim:.2f})", "cor": "#FFFFFF", "largura": 1.0},
-        {"preco": round(preco_spot, 2), "rotulo": f"Spot (R$ {preco_spot:.2f})", "cor": "#29B6F6", "largura": 3.0},
-        {"preco": sigma_sup, "rotulo": f"+1σ (R$ {sigma_sup:.2f})", "cor": "#FFF243", "largura": 1.0},
+        {"preco": round(pm_exercicio, 2), "rotulo": f"Breakeven (R$ {pm_exercicio:.2f})", "cor": "#FC0000", "largura": 2.5},
+        {"preco": round(k_sim, 2), "rotulo": f"Strike (R$ {k_sim:.2f})", "cor": "#FFA726", "largura": 2.0},
+        {"preco": round(preco_spot, 2), "rotulo": f"Spot (R$ {preco_spot:.2f})", "cor": "#29B6F6", "largura": 2.5},
     ])
 
-    # Centraliza o eixo Y em torno da linha zero (equilibrando lucro máximo e prejuízo exibido)
     max_lucro = float(df_payoff_alt["resultado"].max()) if not df_payoff_alt.empty else 100.0
     min_prej = float(df_payoff_alt["resultado"].min()) if not df_payoff_alt.empty else -100.0
     amplitude_y = max(abs(max_lucro) * 2.2, abs(min_prej) * 1.15, 100.0)
     y_topo_label = amplitude_y * 0.55
     y_min_chart = -amplitude_y * 0.75
 
-
     escala_x_travada = alt.Scale(domain=[faixa_min, faixa_max], zero=False, nice=False)
     escala_y_travada = alt.Scale(domain=[y_min_chart, y_topo_label], zero=False, nice=False)
 
-    # 0. Faixa Sombreada Transparente entre -1σ e +1σ (68,2% de probabilidade)
-    faixa_sigma = alt.Chart(pd.DataFrame([{"x1": sigma_inf, "x2": sigma_sup}])).mark_rect(
-        color="#FFF243",
-        opacity=0.08,
-        clip=True,
-    ).encode(
-        x=alt.X("x1:Q", scale=escala_x_travada),
-        x2="x2:Q",
-    )
-
-    # 1. Curva de Payoff
     curva = alt.Chart(df_payoff_alt).mark_line(color="#26A69A", strokeWidth=3, clip=True).encode(
         x=alt.X("preco:Q", title="Preço no Vencimento (R$)", scale=escala_x_travada),
         y=alt.Y("resultado:Q", title="Resultado Líquido (R$)", scale=escala_y_travada),
@@ -2131,12 +2664,10 @@ with aba_opcoes:
         ],
     )
 
-    # 2. Linha Horizontal Zero (Lucro / Prejuízo)
     linha_zero = alt.Chart(pd.DataFrame({"y": [0]})).mark_rule(
         color="#6C7386", strokeDash=[3, 3], strokeWidth=1
     ).encode(y=alt.Y("y:Q", scale=escala_y_travada))
 
-    # 3. Linhas Verticais de Referência
     regras_verticais = alt.Chart(df_refs).mark_rule(strokeDash=[5, 4], clip=True).encode(
         x=alt.X("preco:Q", scale=escala_x_travada),
         strokeWidth=alt.StrokeWidth("largura:Q", scale=None, legend=None),
@@ -2150,14 +2681,12 @@ with aba_opcoes:
         ],
     )
 
-    grafico_payoff = (faixa_sigma + curva + linha_zero + regras_verticais).properties(height=320).interactive()
-
+    grafico_payoff = (curva + linha_zero + regras_verticais).properties(height=300).interactive()
     st.altair_chart(grafico_payoff, width="stretch")
-
 
     st.divider()
 
-    # --- SEÇÃO 3.5: SIMULADOR DE ROLAGEM DE PUT ---
+    # --- SEÇÃO 3: SIMULADOR DE ROLAGEM DE PUT ---
     st.subheader("🔄 Simulador de Rolagem de Put")
     st.caption(
         "Avalie o resultado financeiro líquido, o novo Breakeven e a taxa anualizada ao recomprar a Put atual e abrir uma nova Put no vencimento seguinte."
@@ -2170,7 +2699,8 @@ with aba_opcoes:
                 "Strike Put Atual (R$):",
                 min_value=0.01,
                 value=float(k_sim),
-                step=0.25,
+                step=0.05,
+                format="%.2f",
                 key=f"rl_k_atual_{ativo_op}_{k_sim}",
             )
             custo_recompra_rl = st.number_input(
@@ -2178,11 +2708,11 @@ with aba_opcoes:
                 min_value=0.01,
                 value=float(round(max(premio_real * 1.6, max(0.05, strike_atual_rl - preco_spot + 0.15)), 2)),
                 step=0.01,
+                format="%.2f",
                 key=f"rl_custo_recompra_{ativo_op}_{k_sim}",
             )
 
         with rl2:
-            # Sugere o próximo vencimento da lista como padrão
             idx_venc_prox = 1 if len(lista_vencs) > 1 else 0
             venc_novo_rot = st.selectbox(
                 "Novo Vencimento (Destino):",
@@ -2195,20 +2725,19 @@ with aba_opcoes:
             strike_novo_rl = st.number_input(
                 "Novo Strike Vendido (R$):",
                 min_value=0.01,
-                value=float(round(max(0.25, strike_atual_rl - passo_strike), 2)),
-                step=0.25,
+                value=float(round(max(0.25, strike_atual_rl - 0.25), 2)),
+                step=0.05,
+                format="%.2f",
                 key=f"rl_k_novo_{ativo_op}_{k_sim}",
             )
 
         with rl3:
-            # Estima prêmio teórico da nova Put via Black-Scholes para sugerir no campo
-            T_novo_rl = venc_novo_info["dias_uteis"] / 252.0
-            bs_novo_rl = black_scholes_put(preco_spot, strike_novo_rl, T_novo_rl, taxa_selic_anual, sigma_dec)
             premio_novo_rl = st.number_input(
                 "Prêmio Nova Put (R$ / ação):",
                 min_value=0.01,
-                value=float(round(bs_novo_rl["premio"], 2)),
+                value=float(round(max(0.05, premio_real * 1.4), 2)),
                 step=0.01,
+                format="%.2f",
                 key=f"rl_premio_novo_{ativo_op}_{k_sim}_{strike_novo_rl}",
             )
             qtd_rl = st.number_input(
@@ -2220,11 +2749,8 @@ with aba_opcoes:
                 key=f"rl_qtd_{ativo_op}",
             )
 
-
-        # Cálculos da Rolagem
         fluxo_acao = premio_novo_rl - custo_recompra_rl
         fluxo_total = fluxo_acao * qtd_rl
-        # Breakeven acumulado considerando o prêmio inicial da 1ª operação (premio_real) + saldo da rolagem
         novo_breakeven = strike_novo_rl - (premio_real + fluxo_acao)
         diff_strike = strike_novo_rl - strike_atual_rl
         dias_adicionais = max(1, venc_novo_info["dias_uteis"] - venc_info["dias_uteis"])
@@ -2263,17 +2789,22 @@ with aba_opcoes:
             border=True,
         )
 
-
     st.divider()
 
-    # --- SEÇÃO 3.8: GESTÃO DE CARTEIRA DE PUTS VENDIDAS (DIÁRIO DE OPERAÇÕES) ---
+    # --- SEÇÃO 4: CARTEIRA DE PUTS VENDIDAS EM ANDAMENTO ---
     st.subheader("📒 Carteira de Puts Vendidas em Andamento")
     st.caption(
-        "Registre suas vendas de Put abertas para acompanhar distância até o exercício, marcação a mercado (MtM) e garantia comprometida."
+        "Registre suas vendas de Put abertas para acompanhar distância até o exercício, breakeven e garantia comprometida."
     )
 
     with st.expander("➕ Registrar Nova Venda de Put", expanded=False):
-        dp1, dp2, dp3, dp4, dp5 = st.columns([1.1, 1.3, 1.0, 1.0, 1.0])
+        dp0, dp1, dp2, dp3, dp4, dp5 = st.columns([1.15, 1.0, 1.25, 0.95, 0.95, 0.95])
+        with dp0:
+            op_codigo = st.text_input(
+                "Código Put (B3):",
+                value=cod_sim,
+                key=f"dp_cd_{ativo_op}_{cod_sim}",
+            ).strip().upper()
         with dp1:
             op_ativo = st.selectbox(
                 "Ativo:",
@@ -2290,10 +2821,11 @@ with aba_opcoes:
             )
         with dp3:
             op_strike = st.number_input(
-                "Strike (R$):",
+                "Strike Real (R$):",
                 min_value=0.01,
                 value=float(k_sim),
-                step=0.25,
+                step=0.05,
+                format="%.2f",
                 key=f"dp_st_{ativo_op}_{k_sim}",
             )
         with dp4:
@@ -2302,6 +2834,7 @@ with aba_opcoes:
                 min_value=0.01,
                 value=float(premio_real),
                 step=0.01,
+                format="%.2f",
                 key=f"dp_pr_{ativo_op}_{k_sim}_{premio_real}",
             )
         with dp5:
@@ -2316,16 +2849,16 @@ with aba_opcoes:
 
         if st.button("💾 Adicionar Operação à Carteira", width="stretch", key="btn_add_put_carteira"):
             letra_mes = LETRAS_PUT_B3.get(op_venc.month, "X")
-            cod_opcao = f"{op_ativo[:4]}{letra_mes}{int(round(op_strike * 100))}"
+            cod_fallback = f"{op_ativo[:4]}{letra_mes}{int(round(op_strike * 10))}"
             st.session_state["puts_vendidas"].append({
-                "Codigo": cod_opcao,
+                "Codigo": op_codigo if op_codigo else cod_fallback,
                 "Ativo": op_ativo,
                 "Vencimento": op_venc.strftime("%Y-%m-%d"),
                 "Strike": float(op_strike),
                 "Premio_Rec": float(op_premio),
                 "Qtd": int(op_qtd),
             })
-            salvar_estado_supabase()  # <-- ADICIONAR AQUI (Ponto 5)
+            salvar_estado_supabase()
             st.rerun()
 
     if st.session_state["puts_vendidas"]:
@@ -2333,7 +2866,6 @@ with aba_opcoes:
         linhas_carteira_puts = []
         total_credito_cart = 0.0
         total_garantia_cart = 0.0
-        total_mtm_cart = 0.0
 
         for idx_p, pos in enumerate(st.session_state["puts_vendidas"]):
             tk_p = pos["Ativo"]
@@ -2342,25 +2874,16 @@ with aba_opcoes:
             qtd_p = int(pos["Qtd"])
             dt_venc_p = datetime.strptime(pos["Vencimento"], "%Y-%m-%d").date()
             dias_rest = (dt_venc_p - hoje_sp).days
-            du_rest = max(1, round(max(0, dias_rest) * (252 / 365)))
 
-            spot_p = mapa_cotacoes.get(tk_p, (preco_spot if tk_p == ativo_op else k_p, 0.0))[0]
+            spot_p = mapa_cotacoes.get(tk_p, (preco_spot if tk_p == ativo_op else k_p, 0.0))
             dist_exerc = ((spot_p - k_p) / k_p) * 100.0
-
-            # Estima prêmio atual da Put via Black-Scholes para cálculo de MtM
-            if dias_rest <= 0:
-                prem_atual_est = max(0.0, k_p - spot_p)
-            else:
-                bs_mtm = black_scholes_put(spot_p, k_p, du_rest / 252.0, taxa_selic_anual, sigma_dec)
-                prem_atual_est = bs_mtm["premio"]
+            be_p = k_p - prem_rec_p
 
             credito_pos = prem_rec_p * qtd_p
             garantia_pos = k_p * qtd_p
-            resultado_mtm = (prem_rec_p - prem_atual_est) * qtd_p
 
             total_credito_cart += credito_pos
             total_garantia_cart += garantia_pos
-            total_mtm_cart += resultado_mtm
 
             status_pos = (
                 "⌛ Vencida"
@@ -2375,29 +2898,24 @@ with aba_opcoes:
                 "Dias": dias_rest,
                 "Spot (R$)": spot_p,
                 "Strike (R$)": k_p,
+                "Breakeven (R$)": be_p,
                 "Dist. Exercício": dist_exerc,
                 "Qtd": qtd_p,
                 "Prêmio Rec.": prem_rec_p,
-                "Prêmio Atual (Est.)": prem_atual_est,
-                "Resultado MtM (R$)": resultado_mtm,
+                "Crédito Total (R$)": credito_pos,
                 "Garantia (R$)": garantia_pos,
                 "Status": status_pos,
             })
 
-        kp1, kp2, kp3, kp4 = st.columns(4)
+        kp1, kp2, kp3 = st.columns(3)
         kp1.metric("Posições Abertas", len(linhas_carteira_puts), border=True)
         kp2.metric(
             "Prêmio Total Recebido",
             f"R$ {total_credito_cart:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."),
+            delta=f"{(total_credito_cart / total_garantia_cart * 100):.2f}% sobre garantia" if total_garantia_cart > 0 else None,
             border=True,
         )
         kp3.metric(
-            "Resultado Parcial (MtM)",
-            f"R$ {total_mtm_cart:+,.2f}".replace(",", "X").replace(".", ",").replace("X", "."),
-            delta=f"{(total_mtm_cart / total_credito_cart * 100):+.1f}% do prêmio" if total_credito_cart > 0 else None,
-            border=True,
-        )
-        kp4.metric(
             "Garantia Total Comprometida",
             f"R$ {total_garantia_cart:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."),
             border=True,
@@ -2411,18 +2929,13 @@ with aba_opcoes:
             column_config={
                 "Spot (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
                 "Strike (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
+                "Breakeven (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
                 "Dist. Exercício": st.column_config.NumberColumn(format="%+.2f%%"),
                 "Prêmio Rec.": st.column_config.NumberColumn(format="R$ %.2f"),
-                "Prêmio Atual (Est.)": st.column_config.NumberColumn(format="R$ %.2f"),
-                "Resultado MtM (R$)": st.column_config.NumberColumn(format="R$ %+.2f"),
+                "Crédito Total (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
                 "Garantia (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
             },
         )
-
-
-
-
-
 
 
         if "editando_put_idx" not in st.session_state:
@@ -2449,7 +2962,7 @@ with aba_opcoes:
                 label_visibility="collapsed",
                 key="sel_ger_put",
             )
-            idx_put_sel = int(sel_put_acao.split(".")[0]) - 1
+            idx_put_sel = int(sel_put_acao.split(".")) - 1
 
         with c_ed_p:
             if st.button("✏️ Editar", width="stretch", key="btn_edit_put"):
@@ -2466,7 +2979,6 @@ with aba_opcoes:
                 salvar_estado_supabase()
                 st.rerun()
 
-        # Painel de edição inline da posição selecionada
         if (
             st.session_state["editando_put_idx"] is not None
             and 0 <= st.session_state["editando_put_idx"] < len(st.session_state["puts_vendidas"])
@@ -2476,8 +2988,14 @@ with aba_opcoes:
 
             with st.container(border=True):
                 st.markdown(f"**✏️ Editando Posição #{idx_ed_p + 1}: `{pos_ed['Codigo']}` ({pos_ed['Ativo']})**")
-                ep1, ep2, ep3, ep4, ep5, ep6 = st.columns([1.15, 1.0, 1.0, 1.0, 0.85, 0.85])
+                ep0, ep1, ep2, ep3, ep4, ep5, ep6 = st.columns([1.15, 1.15, 0.95, 0.95, 0.95, 0.85, 0.85])
 
+                with ep0:
+                    novo_cod_p = st.text_input(
+                        "Código B3:",
+                        value=str(pos_ed["Codigo"]),
+                        key=f"ed_p_cd_{idx_ed_p}",
+                    ).strip().upper()
                 with ep1:
                     nova_venc_p = st.date_input(
                         "Vencimento:",
@@ -2490,7 +3008,8 @@ with aba_opcoes:
                         "Strike (R$):",
                         min_value=0.01,
                         value=float(pos_ed["Strike"]),
-                        step=0.25,
+                        step=0.05,
+                        format="%.2f",
                         key=f"ed_p_st_{idx_ed_p}",
                     )
                 with ep3:
@@ -2499,6 +3018,7 @@ with aba_opcoes:
                         min_value=0.01,
                         value=float(pos_ed["Premio_Rec"]),
                         step=0.01,
+                        format="%.2f",
                         key=f"ed_p_pr_{idx_ed_p}",
                     )
                 with ep4:
@@ -2514,9 +3034,11 @@ with aba_opcoes:
                     st.markdown("<div style='padding-top: 28px;'></div>", unsafe_allow_html=True)
                     if st.button("💾 Salvar", key=f"save_ed_put_{idx_ed_p}", type="primary", width="stretch"):
                         letra_nova = LETRAS_PUT_B3.get(nova_venc_p.month, "X")
-                        cod_novo = f"{pos_ed['Ativo'][:4]}{letra_nova}{int(round(novo_strike_p * 100))}"
+                        cod_sugerido = f"{pos_ed['Ativo'][:4]}{letra_nova}{int(round(novo_strike_p * 10))}"
+                        cod_final = novo_cod_p if novo_cod_p else cod_sugerido
+
                         st.session_state["puts_vendidas"][idx_ed_p] = {
-                            "Codigo": cod_novo,
+                            "Codigo": cod_final,
                             "Ativo": pos_ed["Ativo"],
                             "Vencimento": nova_venc_p.strftime("%Y-%m-%d"),
                             "Strike": float(novo_strike_p),
@@ -2534,14 +3056,9 @@ with aba_opcoes:
 
 
 
-
-
-
-
     st.divider()
 
-
-    # --- SEÇÃO 4: RADAR DE CANDIDATAS A VENDA DE PUT NA CARTEIRA ---
+    # --- SEÇÃO 5: RADAR DE CANDIDATAS A VENDA DE PUT NA CARTEIRA ---
     st.subheader("🔍 Radar de Candidatas à Venda de Put (Carteira B3)")
     st.caption("Ativos ordenados pelo menor IFR (14) — papéis descontados onde os prêmios de Put costumam oferecer melhor relação risco/retorno.")
 
@@ -2560,12 +3077,50 @@ with aba_opcoes:
         )
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 #########################################################################################################
 
 
 with aba_fundamentos:
     ativo_fund = st.session_state["ativo_selecionado"]
-    st.title(f"🏛️ Análise Fundamentalista — {ativo_fund}")
+
+    logo_fund = mapa_logos.get(ativo_fund, "")
+    img_fund_html = (
+        f'<img src="{logo_fund}" width="40" height="40" '
+        f'style="border-radius: 5px; object-fit: cover; background: #1E222D; border: 1px solid #2A2E39;">'
+        if logo_fund
+        else ""
+    )
+
+    st.markdown(
+        f"""
+        <div style="margin: 4px 0 6px 0; display: flex; align-items: center; gap: 14px;">
+            {img_fund_html}
+            <span style="font-size: 2.15rem; font-weight: 700; color: #FAFAFA; line-height: 1.2;">
+                🏛️ Análise Fundamentalista — {ativo_fund}
+            </span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
     st.caption("Múltiplos de valuation, rentabilidade, endividamento, CAGR e perfil corporativo (sincronizado com a Watchlist B3).")
 
     # Função auxiliar compartilhada entre a visão individual e a tabela comparativa
@@ -2672,21 +3227,6 @@ with aba_fundamentos:
             industria_emp = perfil.get("industry") or ""
             site_emp = perfil.get("website") or ""
             fonte_dados = dados_f.get("_fonte") or "Brapi API"
-
-            with st.container(border=True):
-                st.subheader(f"{nome_empresa} ({ativo_fund})")
-                sub_info = f"**Setor:** {setor_emp}"
-                if industria_emp:
-                    sub_info += f"  •  **Segmento:** {industria_emp}"
-                if site_emp:
-                    sub_info += f"  •  [Site RI / Institucional]({site_emp})"
-                sub_info += f"  •  `Fonte: {fonte_dados}`"
-                st.markdown(sub_info)
-
-                resumo_negocio = perfil.get("longBusinessSummary")
-                if resumo_negocio:
-                    with st.expander("📄 Sobre a Empresa (Modelo de Negócio)", expanded=False):
-                        st.write(resumo_negocio)
 
             preco_atual_f = _num(dados_f, "regularMarketPrice") or mapa_cotacoes.get(ativo_fund, (0.0, 0.0))[0]
             lpa = _num(stats, "trailingEps") or _num(dados_f, "earningsPerShare")
@@ -3170,6 +3710,7 @@ with aba_guia:
                 * **Juros & Inflação (Banco Central):** Exibe **Selic Meta**, **CDI Anualizado**, **IPCA acumulado em 12 meses** e o **Juro Real (CDI − IPCA)** via Equação de Fisher.
                 * **Câmbio & Commodities:** Acompanha **Dólar (USD/BRL)**, **Euro (EUR/BRL)**, **Ouro Spot**, **Petróleo Brent (US$/barril)** e **Bitcoin (`BTC/BRL`)**.
                 * **Gráficos de Referência:** Exibe **Ibovespa (`BOVA11`)**, **S&P 500 (`IVVB11`)**, **Ouro B3 (`GOLD11`)** e a curva histórica da **Taxa DI / CDI (720 dias)**.
+                * **Variação Diária da Watchlist B3:** Ordenado da maior variação negativa à maior positiva (Escala de cores TradingView **`-4,25%` a `+4,25%`**), com alternância entre *Colunas Verticais*, *Barras Horizontais* e *Heatmap*.
                 """
             )
 
@@ -3202,13 +3743,13 @@ with aba_guia:
         st.markdown(
             r"""
             Bancada completa para estruturação, rolagem e gestão de **Venda Coberta de Put (Cash-Secured Put)**:
-            * **Grade de Strikes OTM & Black-Scholes:** Gera automaticamente os códigos de referência das séries mensais da B3 (`M` a `X`, vencimento na 3ª sexta-feira) com **Prêmio Teórico**, **Taxa Anualizada (% a.a.)**, **Delta (Δ)**, **Probabilidade de Não-Exercício** e exportação em **CSV**.
-            * **Simulador & Gráfico de Payoff:** Calcula o **Crédito Líquido**, **Caixa/Garantia necessária**, **Breakeven real** e a **Volatilidade Implícita (IV Book)**, exibindo a curva de resultado no vencimento com marcadores de **Breakeven**, **Spot** e canal sombreado de **±1 Desvio Padrão (`±1σ`)**.
+            * **Simulador Determinístico & Gráfico de Payoff:** Permite informar o **código B3, o strike e o prêmio negociado**, calculando **Crédito Líquido**, **Taxa no período e anualizada (`% a.a.`)**, **Caixa/Garantia necessária**, **Breakeven real** e **Distância Spot → Strike**, exibindo a curva de resultado no vencimento com marcadores de **Breakeven**, **Strike** e **Spot**.
             * **Simulador de Rolagem de Put:** Calcula o **crédito ou débito líquido** ao recomprar a Put atual e rolar para o próximo vencimento, mostrando o **Novo Breakeven Acumulado** e a taxa anualizada sobre o prazo extra.
-            * **Carteira de Puts Vendidas (Diário):** Registra operações em andamento com monitoramento de **distância até o exercício**, **garantia comprometida** e **Marcação a Mercado (MtM)**.
+            * **Carteira de Puts Vendidas & Integração Gráfica:** Registra, edita e encerra operações em andamento com monitoramento de **distância até o exercício**, **breakeven**, **garantia comprometida** e exibição automática das linhas de **Strike (`st`)** e **Breakeven (`be`)** nas abas **📈 GRÁFICO** e **🗂️ MULTI-GRÁFICOS**.
             * **Radar de Candidatas:** Lista os ativos mais descontados da carteira (menor IFR) para facilitar a escolha de oportunidades.
             """
         )
+
 
     with st.container(border=True):
         st.subheader("🏛️ Aba 8: FUNDAMENTOS")
@@ -3238,13 +3779,13 @@ with aba_guia:
         | **Cruzamento EMA 17/72** | Médias Móveis Exponenciais de **17** e **72** períodos verificadas nos **últimos 3 pregões**. | **🟢 Cruzou p/ Cima:** EMA 17 superou a EMA 72 \| **🔴 Cruzou p/ Baixo:** EMA 17 perdeu a EMA 72. |
         | **Volume Relativo** | Comparação entre o volume financeiro do último pregão e a **Média Móvel Simples de 20 dias (MM20)**. | **🔥 Alerta de Volume:** Sinalizado quando o volume do dia é **≥ 150%** da média de 20 dias. |
         | **Juro Real (Fisher)** | `((1 + CDI) / (1 + IPCA_12M) - 1) × 100` com séries oficiais do Banco Central (SGS). | Mede o retorno real anualizado acima da inflação acumulada nos últimos 12 meses. |
-        | **Black-Scholes & ±1σ** | Modelo europeu com Selic vigente (BCB) e Volatilidade Histórica anualizada (252 du); faixa de `1σ = S × σ × √T`. | Estima prêmio justo da Put, Delta, IV do book e o intervalo esperado de 68,2% até o vencimento. |
-        | **MtM (Marcação a Mercado)** | `(Prêmio Recebido − Prêmio Teórico Atual) × Quantidade` via Black-Scholes. | Estima o lucro ou prejuízo parcial caso a Put vendida seja recomprada antes do vencimento. |
+        | **Taxa Anualizada (Put)** | `((1 + Prêmio / Strike) ^ (252 / dias_úteis) − 1) × 100` sobre o vencimento da B3 (3ª sexta-feira). | Projeta o rendimento da venda da Put em base anual composta para comparar com a Selic/CDI. |
         | **P/L e P/VP** | `Cotação / LPA` (Lucro por Ação 12M) e `Cotação / VPA` (Valor Patrimonial por Ação). | Avaliam quantos anos de lucro ou quanto do patrimônio líquido o mercado paga pela ação. |
         | **Preço Justo (Graham)** | Fórmula clássica de Benjamin Graham: `√(22,5 × LPA × VPA)` (calculada apenas se `LPA > 0` e `VPA > 0`). | Estima um teto conservador de valor intrínseco para empresas lucrativas e com patrimônio positivo. |
         | **ROE e Margem Líquida** | `Lucro Líquido / Patrimônio Líquido` (`returnOnEquity`) e `Lucro Líquido / Receita Líquida` (`profitMargins`). | Medem a eficiência na geração de retorno sobre o capital próprio e a conversão de vendas em lucro. |
         | **Dívida Líquida / EBITDA** | `(Dívida Bruta Total − Caixa Total) / EBITDA` (`totalDebt`, `totalCash`, `ebitda`). | Indica quantos anos de geração operacional de caixa (EBITDA) seriam necessários para quitar a dívida líquida. |
         | **CAGR Receita e Lucro** | `((Valor Final / Valor Inicial) ^ (1 / n) − 1) × 100` sobre a DRE anual (`incomeStatementHistory`). | Mede a taxa composta de crescimento anual da receita e do lucro líquido (exibido apenas quando bases `> 0`). |
+        | **Variação Diária & Mapa de Calor** | Ordenado da maior variação negativa à maior positiva (Escala de cores TradingView **`-4,25%` a `+4,25%`**). | **Vermelho (`≤ -4,25%`):** Queda forte \| **Cinza (`0%`):** Estabilidade \| **Verde (`≥ +4,25%`):** Alta forte (saturação travada nos extremos). |
         """
     )
 
