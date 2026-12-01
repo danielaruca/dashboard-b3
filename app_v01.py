@@ -499,7 +499,9 @@ def salvar_estado_supabase() -> bool:
         "cfg_alertas": st.session_state.get("cfg_alertas", {}),
         "alertas_preco": st.session_state.get("alertas_preco", []),
         "puts_vendidas": st.session_state.get("puts_vendidas", []),
+        "ideias_app": st.session_state.get("ideias_app", []),
     }
+
     payload = {
         "id": "perfil_principal",
         "dados": pacote,
@@ -536,6 +538,8 @@ if "supabase_carregado" not in st.session_state:
             st.session_state["alertas_preco"] = dados_nuvem["alertas_preco"]
         if "puts_vendidas" in dados_nuvem:
             st.session_state["puts_vendidas"] = dados_nuvem["puts_vendidas"]
+        if "ideias_app" in dados_nuvem:
+            st.session_state["ideias_app"] = dados_nuvem["ideias_app"]
     st.session_state["supabase_carregado"] = True
 
 if "carteira_b3" not in st.session_state:
@@ -552,6 +556,9 @@ if "alertas_preco" not in st.session_state:
     st.session_state["alertas_preco"] = []
 if "puts_vendidas" not in st.session_state:
     st.session_state["puts_vendidas"] = []
+if "ideias_app" not in st.session_state:
+    st.session_state["ideias_app"] = []
+
 
 LISTA_CARTEIRA_B3 = st.session_state["carteira_b3"]
 
@@ -1165,6 +1172,7 @@ with st.sidebar:
             "cfg_alertas": st.session_state["cfg_alertas"],
             "alertas_preco": st.session_state["alertas_preco"],
             "puts_vendidas": st.session_state["puts_vendidas"],
+            "ideias_app": st.session_state["ideias_app"],
         }
         json_backup = json.dumps(pacote_export, indent=2, ensure_ascii=False).encode("utf-8")
         st.download_button(
@@ -1214,7 +1222,7 @@ with st.sidebar:
 
 
 
-aba_grafico, aba_scanner, multi_graficos, aba_mercado, aba_noticias, aba_alertas, aba_opcoes, aba_fundamentos, aba_guia = st.tabs([
+aba_grafico, aba_scanner, multi_graficos, aba_mercado, aba_noticias, aba_alertas, aba_opcoes, aba_fundamentos, aba_ideias, aba_guia = st.tabs([
     "📈 GRÁFICO",
     "🔍 SCANNER",
     "🗂️ MULTI-GRÁFICOS",
@@ -1223,8 +1231,10 @@ aba_grafico, aba_scanner, multi_graficos, aba_mercado, aba_noticias, aba_alertas
     "🔔 ALERTAS",
     "🎯 OPÇÕES",
     "🏛️ FUNDAMENTOS",
+    "💡 IDEIAS",
     "ℹ️ CRITÉRIOS",
 ])
+
 
 
 
@@ -3909,6 +3919,211 @@ with aba_fundamentos:
             file_name=f"fundamentos_b3_{datetime.now(ZoneInfo('America/Sao_Paulo')).strftime('%Y%m%d')}.csv",
             mime="text/csv",
         )
+
+
+#########################################################################################################
+
+
+with aba_ideias:
+    st.title("💡 Banco de Ideias & Roadmap do Terminal")
+    st.caption("Registre sugestões de melhorias, acompanhe o autor e gerencie o status de implementação (sincronizado com a nuvem).")
+
+    OPCOES_STATUS_IDEIA = [
+        "💡 Nova Ideia",
+        "🔍 Em Análise",
+        "🚧 Em Desenvolvimento",
+        "✅ Implementada",
+        "⏸️ Arquivada",
+    ]
+
+    # --- 1. FORMULÁRIO PARA CADASTRAR NOVA IDEIA ---
+    with st.expander("➕ Cadastrar Nova Ideia / Melhoria", expanded=False):
+        ci1, ci2, ci3 = st.columns([2.2, 1.0, 1.1])
+        with ci1:
+            titulo_ideia = st.text_input(
+                "Título da Ideia:",
+                placeholder="Ex: Adicionar indicador MACD no gráfico principal",
+                key="inp_titulo_ideia",
+            ).strip()
+        with ci2:
+            autor_ideia = st.selectbox(
+                "Autor:",
+                ["Daniel", "Matheus", "Maurício", "Outro"],
+                key="sel_autor_ideia",
+            )
+        with ci3:
+            status_ideia = st.selectbox(
+                "Status de Implementação:",
+                OPCOES_STATUS_IDEIA,
+                index=0,
+                key="sel_status_ideia",
+            )
+
+        desc_ideia = st.text_area(
+            "Descrição / Detalhes (opcional):",
+            placeholder="Descreva como a funcionalidade deve operar ou qual problema ela resolve...",
+            height=80,
+            key="txt_desc_ideia",
+        ).strip()
+
+        if st.button("💾 Salvar Ideia", type="primary", width="stretch", key="btn_salvar_ideia"):
+            if not titulo_ideia:
+                st.warning("Informe pelo menos o **Título da Ideia** antes de salvar.")
+            else:
+                agora_id = datetime.now(ZoneInfo("America/Sao_Paulo")).strftime("%d/%m/%Y %H:%M")
+                st.session_state["ideias_app"].insert(0, {
+                    "id": f"id_{int(time.time() * 1000)}",
+                    "titulo": titulo_ideia,
+                    "descricao": desc_ideia,
+                    "autor": autor_ideia,
+                    "status": status_ideia,
+                    "data": agora_id,
+                })
+                salvar_estado_supabase()
+                st.toast("Ideia registrada com sucesso!", icon="💡")
+                st.rerun()
+
+    st.divider()
+
+    # --- 2. RESUMO E FILTROS ---
+    lista_ideias = st.session_state.get("ideias_app", [])
+
+    if not lista_ideias:
+        st.info("Nenhuma ideia cadastrada ainda. Utilize o formulário acima para registrar a primeira sugestão!")
+    else:
+        qtd_total_id = len(lista_ideias)
+        qtd_dev_id = sum(1 for x in lista_ideias if x.get("status") in ("💡 Nova Ideia", "🔍 Em Análise", "🚧 Em Desenvolvimento"))
+        qtd_imp_id = sum(1 for x in lista_ideias if x.get("status") == "✅ Implementada")
+
+        ki1, ki2, ki3 = st.columns(3)
+        ki1.metric("Total de Ideias", qtd_total_id, border=True)
+        ki2.metric("Pendentes / Em Andamento", qtd_dev_id, border=True)
+        ki3.metric("Implementadas", qtd_imp_id, border=True)
+
+        cf_id1, cf_id2 = st.columns([2.2, 1.0])
+        with cf_id1:
+            filtro_status_id = st.radio(
+                "Filtrar por Status:",
+                ["Todas"] + OPCOES_STATUS_IDEIA,
+                horizontal=True,
+                key="rad_filtro_status_id",
+            )
+        with cf_id2:
+            autores_existentes = ["Todos"] + sorted({x.get("autor", "Daniel") for x in lista_ideias})
+            filtro_autor_id = st.selectbox("Filtrar por Autor:", autores_existentes, key="sel_filtro_autor_id")
+
+        if "editando_ideia_id" not in st.session_state:
+            st.session_state["editando_ideia_id"] = None
+
+        CORES_STATUS_IDEIA = {
+            "💡 Nova Ideia": "#4DA6FF",
+            "🔍 Em Análise": "#AB47BC",
+            "🚧 Em Desenvolvimento": "#FFA726",
+            "✅ Implementada": "#26A69A",
+            "⏸️ Arquivada": "#8A93A6",
+        }
+
+        exibidas = 0
+        for idx_id, item_id in enumerate(lista_ideias):
+            st_atual = item_id.get("status", "💡 Nova Ideia")
+            aut_atual = item_id.get("autor", "Daniel")
+            uid_item = item_id.get("id", str(idx_id))
+
+            if filtro_status_id != "Todas" and st_atual != filtro_status_id:
+                continue
+            if filtro_autor_id != "Todos" and aut_atual != filtro_autor_id:
+                continue
+
+            exibidas += 1
+            cor_badge_id = CORES_STATUS_IDEIA.get(st_atual, "#4DA6FF")
+
+            with st.container(border=True):
+                c_txt_id, c_ed_id, c_del_id = st.columns([4.2, 0.75, 0.75])
+                with c_txt_id:
+                    st.markdown(
+                        f"""
+                        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                            <span style="font-size: 1.05rem; font-weight: 700; color: #FAFAFA;">{item_id.get('titulo', '')}</span>
+                            <span style="background: rgba(255,255,255,0.06); border: 1px solid {cor_badge_id}; color: {cor_badge_id}; padding: 1px 8px; border-radius: 12px; font-size: 0.78rem; font-weight: 600;">
+                                {st_atual}
+                            </span>
+                        </div>
+                        <div style="font-size: 0.80rem; color: #8A93A6; margin-top: 3px;">
+                            👤 <b>Autor:</b> {aut_atual} &nbsp;•&nbsp; 🕒 {item_id.get('data', '')}
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+                    if item_id.get("descricao"):
+                        st.markdown(f"<div style='margin-top: 6px; font-size: 0.90rem; color: #D1D4DC;'>{item_id['descricao']}</div>", unsafe_allow_html=True)
+
+                with c_ed_id:
+                    if st.button("✏️ Editar", key=f"btn_ed_id_{uid_item}", width="stretch"):
+                        st.session_state["editando_ideia_id"] = (
+                            None if st.session_state["editando_ideia_id"] == uid_item else uid_item
+                        )
+                        st.rerun()
+
+                with c_del_id:
+                    if st.button("🗑️ Excluir", key=f"btn_del_id_{uid_item}", width="stretch"):
+                        st.session_state["ideias_app"].pop(idx_id)
+                        if st.session_state["editando_ideia_id"] == uid_item:
+                            st.session_state["editando_ideia_id"] = None
+                        salvar_estado_supabase()
+                        st.rerun()
+
+                # Painel de edição rápida (atualizar status, autor, título ou descrição)
+                if st.session_state["editando_ideia_id"] == uid_item:
+                    st.markdown("---")
+                    ei1, ei2, ei3 = st.columns([2.2, 1.0, 1.1])
+                    with ei1:
+                        novo_tit_id = st.text_input("Título:", value=item_id.get("titulo", ""), key=f"ed_tit_{uid_item}").strip()
+                    with ei2:
+                        lista_aut_ed = ["Daniel", "Matheus", "Maurício", "Outro"]
+                        idx_aut_ed = lista_aut_ed.index(aut_atual) if aut_atual in lista_aut_ed else 0
+                        novo_aut_id = st.selectbox("Autor:", lista_aut_ed, index=idx_aut_ed, key=f"ed_aut_{uid_item}")
+                    with ei3:
+                        idx_st_ed = OPCOES_STATUS_IDEIA.index(st_atual) if st_atual in OPCOES_STATUS_IDEIA else 0
+                        novo_st_id = st.selectbox("Status:", OPCOES_STATUS_IDEIA, index=idx_st_ed, key=f"ed_st_{uid_item}")
+
+                    nova_desc_id = st.text_area("Descrição:", value=item_id.get("descricao", ""), height=70, key=f"ed_dsc_{uid_item}").strip()
+
+                    sb_id1, sb_id2, _ = st.columns([1, 1, 3])
+                    with sb_id1:
+                        if st.button("💾 Salvar Alterações", key=f"sv_id_{uid_item}", type="primary", width="stretch"):
+                            if novo_tit_id:
+                                st.session_state["ideias_app"][idx_id]["titulo"] = novo_tit_id
+                                st.session_state["ideias_app"][idx_id]["autor"] = novo_aut_id
+                                st.session_state["ideias_app"][idx_id]["status"] = novo_st_id
+                                st.session_state["ideias_app"][idx_id]["descricao"] = nova_desc_id
+                                st.session_state["editando_ideia_id"] = None
+                                salvar_estado_supabase()
+                                st.rerun()
+                    with sb_id2:
+                        if st.button("✖️ Cancelar", key=f"cn_id_{uid_item}", width="stretch"):
+                            st.session_state["editando_ideia_id"] = None
+                            st.rerun()
+
+        if exibidas == 0:
+            st.info("Nenhuma ideia encontrada com os filtros selecionados.")
+        else:
+            df_ideias_csv = pd.DataFrame([
+                {
+                    "Data": x.get("data", ""),
+                    "Título": x.get("titulo", ""),
+                    "Descrição": x.get("descricao", ""),
+                    "Autor": x.get("autor", ""),
+                    "Status": x.get("status", ""),
+                }
+                for x in lista_ideias
+            ])
+            csv_ideias = df_ideias_csv.to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig")
+            st.download_button(
+                label="📥 Exportar Ideias em CSV (Excel)",
+                data=csv_ideias,
+                file_name=f"ideias_terminal_b3_{datetime.now(ZoneInfo('America/Sao_Paulo')).strftime('%Y%m%d')}.csv",
+                mime="text/csv",
+            )
 
 
 #########################################################################################################
