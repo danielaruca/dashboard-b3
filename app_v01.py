@@ -240,9 +240,13 @@ st.set_page_config(layout="wide", page_title="Análise Técnica B3 (Brapi)")
 st.markdown(
     """
     <style>
-        .block-container {
-            padding-top: 2.8rem;
-            padding-bottom: 1rem;
+        .block-container,
+        [data-testid="stMainBlockContainer"] {
+            padding-top: 0.4rem !important;
+            padding-bottom: 1rem !important;
+            padding-left: 2.60rem !important;
+            padding-right: 1.25rem !important;
+            max-width: 100% !important;
         }
         iframe {
             border: 1px solid #2A2E39;
@@ -294,26 +298,67 @@ st.markdown(
             color: #4DA6FF !important;
             text-decoration: underline !important;
         }
-        /* Fixa a barra de abas no topo da tela sem travar a rolagem da página */
+
+
+
+
+
+
+        /* Deixa a barra superior nativa transparente e sem bloquear cliques nas abas */
+        header[data-testid="stHeader"] {
+            background: transparent !important;
+            pointer-events: none !important;
+        }
+        header[data-testid="stHeader"] button,
+        header[data-testid="stHeader"] [data-testid="stToolbar"] {
+            pointer-events: auto !important;
+        }
+        /* Sobe a faixa de abas para a mesma linha do cabeçalho superior, parando antes de Deploy */
         div[data-testid="stTabs"] [role="tablist"] {
-            position: fixed !important;
-            top: 2.85rem !important;
-            left: 21rem !important;
-            right: 0 !important;
+            position: sticky !important;
+            top: 0.15rem !important;
+            margin-top: -2.35rem !important;
+            margin-right: 7.5rem !important;
             background-color: #0E1117 !important;
-            z-index: 999 !important;
-            padding: 8px 2rem 4px 2rem !important;
-            border-bottom: 1px solid #2A2E39 !important;
-            transition: left 0.2s ease !important;
+            z-index: 999990 !important;
+            padding: 4px 0 !important;
+            border-bottom: none !important;
         }
-        /* Ajusta a largura automaticamente se a Watchlist (Sidebar) for recolhida */
-        body:has(section[data-testid="stSidebar"][aria-expanded="false"]) div[data-testid="stTabs"] [role="tablist"] {
-            left: 0 !important;
+        [data-testid="stSidebarHeader"] {
+            height: 2.2rem !important;
+            padding-top: 0.35rem !important;
+            padding-bottom: 0 !important;
         }
-        /* Cria respiro no topo dos painéis para o título não ficar escondido atrás da barra fixa */
-        div[data-testid="stTabs"] [role="tabpanel"] {
-            padding-top: 2.8rem !important;
+        [data-testid="stSidebarUserContent"] {
+            padding-top: 0.25rem !important;
         }
+
+
+
+        
+        
+        /* Diminui a largura da Sidebar apenas quando aberta (sem impedir de recolher) */
+        section[data-testid="stSidebar"][aria-expanded="true"] {
+            width: 17.5rem !important;
+            min-width: 17.5rem !important;
+        }
+        /* Compacta levemente as margens laterais internas da Sidebar */
+        [data-testid="stSidebarUserContent"] {
+            padding-left: 0.75rem !important;
+            padding-right: 0.75rem !important;
+            padding-top: 0.25rem !important;
+        }
+
+        
+        /* Estiliza o botão Atualizar Cotações com quebra de linha compacta */
+        [data-testid="stSidebar"] .st-key-btn_atualizar_wl button p {
+            white-space: pre-line !important;
+            line-height: 1.25 !important;
+            font-size: 0.82rem !important;
+        }
+
+
+
     </style>
     """,
     unsafe_allow_html=True,
@@ -386,6 +431,9 @@ def carregar_dados_brapi(ticker: str, periodo: str, intervalo: str, token: str =
     perda = (-delta.where(delta < 0, 0.0)).ewm(alpha=1 / 14, adjust=False).mean()
     df["RSI"] = 100 - (100 / (1 + (ganho / perda)))
     return df, ""
+
+
+
 
 
 
@@ -796,20 +844,100 @@ if "df_scanner" not in st.session_state:
 
 
 with st.sidebar:
+    ativo_sb = st.session_state.get("ativo_selecionado", "PETR4")
+    at_p_sb, at_v_sb = 0.0, 0.0
+    if "df_scanner" in st.session_state and not st.session_state["df_scanner"].empty:
+        row_foco = st.session_state["df_scanner"][st.session_state["df_scanner"]["Ativo"] == ativo_sb]
+        if not row_foco.empty:
+            at_p_sb = float(row_foco["Fechamento (R$)"].iloc[0])
+            at_v_sb = float(row_foco["Variação (%)"].iloc[0])
+    cor_at_sb = "#26A69A" if at_v_sb >= 0 else "#EF5350"
+
+    total_al_sb = 0
+    if "df_scanner" in st.session_state and not st.session_state["df_scanner"].empty:
+        cfg_sb = st.session_state.get("cfg_alertas", {})
+        p_map_sb = dict(zip(st.session_state["df_scanner"]["Ativo"], st.session_state["df_scanner"]["Fechamento (R$)"]))
+        for ap_sb in st.session_state.get("alertas_preco", []):
+            p_agora_sb = p_map_sb.get(ap_sb["ativo"])
+            if p_agora_sb is not None and (
+                (ap_sb["condicao"] == "≥" and p_agora_sb >= ap_sb["alvo"])
+                or (ap_sb["condicao"] == "≤" and p_agora_sb <= ap_sb["alvo"])
+            ):
+                total_al_sb += 1
+
+        for _, r_sb in st.session_state["df_scanner"].iterrows():
+            rsi_sb = float(r_sb["RSI (14)"])
+            vol_sb = float(str(r_sb["Vol. vs MM20"]).replace("🔥", "").replace("%", "").strip() or 0)
+            if rsi_sb <= cfg_sb.get("rsi_sobrevenda", 30.0) or rsi_sb >= cfg_sb.get("rsi_sobrecompra", 70.0):
+                total_al_sb += 1
+            if cfg_sb.get("mon_ema_9_21", True) and r_sb["EMA 9/21 (3D)"] != "➖ Sem cruzamento":
+                total_al_sb += 1
+            if cfg_sb.get("mon_ema_17_72", True) and r_sb["EMA 17/72 (3D)"] != "➖ Sem cruzamento":
+                total_al_sb += 1
+            if vol_sb >= cfg_sb.get("vol_minimo", 150.0):
+                total_al_sb += 1
+
+    cor_al_sb = "#FFA726" if total_al_sb > 0 else "#8A93A6"
+    qtd_at_sb = len(LISTA_CARTEIRA_B3)
+    qtd_puts_sb = len(st.session_state.get("puts_vendidas", []))
+
+    fx_sb = buscar_cambio_e_ouro()
+    usd_sb = fx_sb.get("USDBRL", {}).get("bid", 0.0)
+    usd_pct_sb = fx_sb.get("USDBRL", {}).get("pctChange", 0.0)
+    cor_usd_sb = "#26A69A" if usd_pct_sb >= 0 else "#EF5350"
+    brent_sb = fx_sb.get("BRENT", {}).get("bid", 0.0)
+
+    st.markdown(
+        f'<div style="font-size:0.74rem; color:#D1D4DC; line-height:1.5; margin-top:-1.85rem; margin-bottom:0.45rem; padding-bottom:0.45rem; border-bottom:1px solid #2A2E39;">'
+        f'<div style="padding-right:1.6rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">'
+        f'<b>Ativo em foco:</b> <span style="color:#4DA6FF; font-weight:700;">{ativo_sb}</span> (R$ {at_p_sb:.2f} <span style="color:{cor_at_sb}; font-weight:600;">{at_v_sb:+.2f}%</span>)'
+        f'</div>'
+        f'<div style="display:flex; align-items:center; gap:8px; margin-top:2px;">'
+        f'<span style="color:{cor_al_sb}; font-weight:600;">🔔 {total_al_sb} {"alerta ativo" if total_al_sb == 1 else "alertas ativos"}</span>'
+        f'<span style="color:#2A2E39;">|</span>'
+        f'<span style="color:#B2B5BE;">📋 {qtd_at_sb} ativos • 🎯 {qtd_puts_sb} puts</span>'
+        f'</div>'
+        f'<div style="display:flex; align-items:center; justify-content:space-between; gap:6px; margin-top:4px; padding-top:4px; border-top:1px solid rgba(42,46,57,0.6); font-size:0.73rem;">'
+        f'<span><b>USD/BRL:</b> R$ {usd_sb:.2f} <span style="color:{cor_usd_sb}; font-weight:600;">({usd_pct_sb:+.2f}%)</span></span>'
+        f'<span style="color:#2A2E39;">|</span>'
+        f'<span><b>Brent:</b> US$ {brent_sb:.2f}</span>'
+        f'</div>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+
+
+
     st.header("📋 Watchlist B3")
 
-    if st.button("🔄 Atualizar Cotações", width="stretch"):
+
+    ult_leitura_txt = st.session_state.get("ultima_atualizacao", "")
+
+    if st.button("🔄 Atualizar Cotações", width="stretch", key="btn_atualizar_wl"):
         _requisitar_brapi.clear()
         executar_varredura_unificada()
         st.rerun()
 
-    if "ultima_atualizacao" in st.session_state:
+
+
+    if ult_leitura_txt:
         st.markdown(
-            f'<div style="text-align: center; font-size: 0.75rem; color: #e80505; font-weight: 500; margin-top: 2px; margin-bottom: 4px;">'
-            f'🕒 Última leitura: {st.session_state["ultima_atualizacao"]}'
-            f'</div>',
+            f'<style>'
+            f'[data-testid="stSidebar"] .st-key-btn_atualizar_wl button p {{ line-height: 1.25 !important; font-size: 0.85rem !important; }}'
+            f'[data-testid="stSidebar"] .st-key-btn_atualizar_wl button p::after {{ '
+            f'content: "\\A 🕒 {ult_leitura_txt}"; '
+            f'white-space: pre; '
+            f'font-size: 0.72rem; '
+            f'font-weight: 500; '
+            f'color: #4DA6FF; '
+            f'}}'
+            f'</style>',
             unsafe_allow_html=True,
         )
+
+
+
+
 
 
     # Busca preços, variações e gatilhos técnicos já carregados na sessão
@@ -879,7 +1007,8 @@ with st.sidebar:
         return nome
 
     # Cabeçalhos clicáveis alinhados com as 3 colunas da Watchlist
-    h_tk, h_pr, h_vr = st.columns([1.15, 0.85, 0.95])
+    # Cabeçalhos clicáveis alinhados com as 3 colunas da Watchlist
+    h_tk, h_pr, h_vr = st.columns([1.55, 0.72, 0.83])
     with h_tk:
         if st.button(rotulo_coluna_wl("Símbolo", "Ativo"), key="hdr_wl_ativo", type="tertiary", width="stretch"):
             alternar_ordenacao_wl("Ativo")
@@ -937,7 +1066,7 @@ with st.sidebar:
 
 
     for ticker_w in lista_watchlist:
-        col_tk, col_pr, col_vr = st.columns([1.15, 0.85, 0.95])
+        col_tk, col_pr, col_vr = st.columns([1.55, 0.72, 0.83])
 
         with col_tk:
             destaque = "primary" if st.session_state["ativo_selecionado"] == ticker_w else "secondary"
@@ -1068,6 +1197,23 @@ with st.sidebar:
 
 
 
+
+                except Exception as err_imp:
+                    st.error(f"Arquivo inválido: {err_imp}")
+
+
+
+
+
+
+
+
+# ==============================================================================
+
+
+
+
+
 aba_grafico, aba_scanner, multi_graficos, aba_mercado, aba_noticias, aba_alertas, aba_opcoes, aba_fundamentos, aba_guia = st.tabs([
     "📈 GRÁFICO",
     "🔍 SCANNER",
@@ -1079,6 +1225,8 @@ aba_grafico, aba_scanner, multi_graficos, aba_mercado, aba_noticias, aba_alertas
     "🏛️ FUNDAMENTOS",
     "ℹ️ CRITÉRIOS",
 ])
+
+
 
 
 
@@ -1108,6 +1256,12 @@ components.html(
     """,
     height=0,
 )
+
+
+
+
+
+
 
 
 
@@ -1142,6 +1296,29 @@ with aba_grafico:
 
 
     df, erro_api = carregar_dados_brapi(ativo, periodo, intervalo, token_brapi)
+
+
+    if par_medias == "EMA 17 / 72":
+        legenda_emas_html = (
+            '<span style="color:#29B6F6; font-weight:600;">━ EMA 17</span> &nbsp;&nbsp; '
+            '<span style="color:#FF6D00; font-weight:600;">━ EMA 72</span>'
+        )
+    elif par_medias == "EMA 9 / 21":
+        legenda_emas_html = (
+            '<span style="color:#00E676; font-weight:600;">━ EMA 9</span> &nbsp;&nbsp; '
+            '<span style="color:#FFD54F; font-weight:600;">━ EMA 21</span>'
+        )
+    else:
+        legenda_emas_html = (
+            '<span style="color:#00E676; font-weight:600;">━ EMA 9</span> &nbsp; '
+            '<span style="color:#FFD54F; font-weight:600;">━ EMA 21</span> &nbsp; '
+            '<span style="color:#29B6F6; font-weight:600;">━ EMA 17</span> &nbsp; '
+            '<span style="color:#FF6D00; font-weight:600;">━ EMA 72</span>'
+        )
+
+
+
+
 
     # Título compacto com hierarquia visual + Logo oficial da empresa
     logo_grafico = mapa_logos.get(ativo, "")
@@ -1246,23 +1423,26 @@ with aba_grafico:
 
     series_principal = [
         {"type": "Candlestick", "data": candles, "options": {"upColor": "#26A69A", "downColor": "#EF5350", "borderVisible": False, "wickUpColor": "#26A69A", "wickDownColor": "#EF5350"}},
-    ]
+    ]   
 
     if par_medias in ["EMA 17 / 72", "Ambas (9, 17, 21 e 72)"]:
         ema_17_data = [{"time": r["time"], "value": float(r["EMA_17"])} for _, r in df_plot.dropna(subset=["EMA_17"]).iterrows()]
         ema_72_data = [{"time": r["time"], "value": float(r["EMA_72"])} for _, r in df_plot.dropna(subset=["EMA_72"]).iterrows()]
         series_principal.extend([
-            {"type": "Line", "data": ema_17_data, "options": {"color": "#29B6F6", "lineWidth": 1, "title": "EMA 17"}},
-            {"type": "Line", "data": ema_72_data, "options": {"color": "#FF6D00", "lineWidth": 1, "title": "EMA 72"}},
+            {"type": "Line", "data": ema_17_data, "options": {"color": "#29B6F6", "lineWidth": 1, "priceLineVisible": False, "lastValueVisible": False}},
+            {"type": "Line", "data": ema_72_data, "options": {"color": "#FF6D00", "lineWidth": 1, "priceLineVisible": False, "lastValueVisible": False}},
         ])
 
     if par_medias in ["EMA 9 / 21", "Ambas (9, 17, 21 e 72)"]:
         ema_9_data = [{"time": r["time"], "value": float(r["EMA_9"])} for _, r in df_plot.dropna(subset=["EMA_9"]).iterrows()]
         ema_21_data = [{"time": r["time"], "value": float(r["EMA_21"])} for _, r in df_plot.dropna(subset=["EMA_21"]).iterrows()]
         series_principal.extend([
-            {"type": "Line", "data": ema_9_data, "options": {"color": "#00E676", "lineWidth": 1, "title": "EMA 9"}},
-            {"type": "Line", "data": ema_21_data, "options": {"color": "#FFD54F", "lineWidth": 1, "title": "EMA 21"}},
+            {"type": "Line", "data": ema_9_data, "options": {"color": "#00E676", "lineWidth": 1, "priceLineVisible": False, "lastValueVisible": False}},
+            {"type": "Line", "data": ema_21_data, "options": {"color": "#FFD54F", "lineWidth": 1, "priceLineVisible": False, "lastValueVisible": False}},
         ])
+
+
+
 
 
 
@@ -1279,6 +1459,10 @@ with aba_grafico:
 
     if mostrar_puts_graf and puts_do_ativo and not df_plot.empty:
         tempos_graf = df_plot["time"].tolist()
+        # Define o índice central (ou ligeiramente à esquerda do meio) para ancorar o texto sem tocar nos candles recentes
+        idx_centro = max(0, min(len(tempos_graf) - 1, int(len(tempos_graf) * 0.42)))
+        tempo_ancora = tempos_graf[idx_centro]
+
         for p_graf in puts_do_ativo:
             strike_g = float(p_graf["Strike"])
             premio_g = float(p_graf["Premio_Rec"])
@@ -1300,8 +1484,17 @@ with aba_grafico:
                         "priceLineVisible": False,
                         "lastValueVisible": True,
                         "crosshairMarkerVisible": False,
-                        "title": f"st {cod_g} ({venc_g})",
                     },
+                    "markers": [
+                        {
+                            "time": tempo_ancora,
+                            "position": "aboveBar",
+                            "color": "#FFA726",
+                            "shape": "circle",
+                            "size": 0.4,
+                            "text": f"st {cod_g} ({venc_g})",
+                        }
+                    ],
                 },
                 {
                     "type": "Line",
@@ -1313,10 +1506,23 @@ with aba_grafico:
                         "priceLineVisible": False,
                         "lastValueVisible": True,
                         "crosshairMarkerVisible": False,
-                        "title": f"be {cod_g}",
                     },
+                    "markers": [
+                        {
+                            "time": tempo_ancora,
+                            "position": "belowBar",
+                            "color": "#00E5FF",
+                            "shape": "circle",
+                            "size": 0.4,
+                            "text": f"be {cod_g}",
+                        }
+                    ],
                 },
             ])
+
+
+
+
 
 
 
@@ -1334,26 +1540,65 @@ with aba_grafico:
     }
 
 
-    lightweight_charts_v5_component(
-        name=f"brapi_{ativo}_{intervalo}_{periodo}_{par_medias}_{mostrar_puts_graf}_{len(puts_do_ativo)}",
-        charts=[
-            {
-                "chart": layout_base,
-                "height": 480,
-                "series": series_principal,
-            },
-            {
-                "chart": layout_base,
-                "height": 180,
-                "series": [
-                    {"type": "Line", "data": rsi_data, "options": {"color": "#AB47BC", "lineWidth": 2, "title": "RSI (14)"}},
-                    {"type": "Line", "data": linha_70, "options": {"color": "#EF5350", "lineWidth": 1, "lineStyle": 2, "priceLineVisible": False, "lastValueVisible": True, "crosshairMarkerVisible": False, "title": "70"}},
-                    {"type": "Line", "data": linha_30, "options": {"color": "#26A69A", "lineWidth": 1, "lineStyle": 2, "priceLineVisible": False, "lastValueVisible": True, "crosshairMarkerVisible": False, "title": "30"}},
-                ],
-            },
-        ],
-        height=660,
+    st.markdown(
+        f'<div style="text-align: right; font-size: 0.82rem; margin-bottom: 4px;">{legenda_emas_html}</div>',
+        unsafe_allow_html=True,
     )
+
+
+
+
+
+    st.markdown(
+        f"""
+        <style>
+            div[class*="st-key-box_graf_principal_"] {{
+                position: relative;
+            }}
+            div[class*="st-key-box_graf_principal_"]::after {{
+                content: "{ativo}";
+                position: absolute;
+                top: 38%;
+                left: 48%;
+                transform: translate(-50%, -50%);
+                font-size: 5.5rem;
+                font-weight: 800;
+                letter-spacing: 0.08em;
+                color: rgba(255, 255, 255, 0.06);
+                pointer-events: none;
+                user-select: none;
+                z-index: 10;
+            }}
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    with st.container(key=f"box_graf_principal_{ativo}"):
+        lightweight_charts_v5_component(
+            name=f"brapi_{ativo}_{intervalo}_{periodo}_{par_medias}_{mostrar_puts_graf}_{len(puts_do_ativo)}",
+            charts=[
+                {
+                    "chart": layout_base,
+                    "height": 525,
+                    "series": series_principal,
+                },
+                {
+                    "chart": layout_base,
+                    "height": 180,
+                    "series": [
+                        {"type": "Line", "data": rsi_data, "options": {"color": "#AB47BC", "lineWidth": 2, "title": "RSI (14)"}},
+                        {"type": "Line", "data": linha_70, "options": {"color": "#EF5350", "lineWidth": 1, "lineStyle": 2, "priceLineVisible": False, "lastValueVisible": True, "crosshairMarkerVisible": False, "title": "70"}},
+                        {"type": "Line", "data": linha_30, "options": {"color": "#26A69A", "lineWidth": 1, "lineStyle": 2, "priceLineVisible": False, "lastValueVisible": True, "crosshairMarkerVisible": False, "title": "30"}},
+                    ],
+                },
+            ],
+            height=705,
+        )
+
+
+
+
 
 
 #########################################################################################################
@@ -1605,6 +1850,9 @@ with multi_graficos:
 
                                 if mostrar_puts_sub and puts_sub_ativo:
                                     tempos_sub = [c["time"] for c in item["candles"]]
+                                    idx_centro_sub = max(0, min(len(tempos_sub) - 1, int(len(tempos_sub) * 0.42)))
+                                    tempo_ancora_sub = tempos_sub[idx_centro_sub]
+
                                     for p_sub in puts_sub_ativo:
                                         strike_s = float(p_sub["Strike"])
                                         breakeven_s = round(strike_s - float(p_sub["Premio_Rec"]), 2)
@@ -1621,8 +1869,17 @@ with multi_graficos:
                                                     "priceLineVisible": False,
                                                     "lastValueVisible": True,
                                                     "crosshairMarkerVisible": False,
-                                                    "title": f"st {cod_s}",
                                                 },
+                                                "markers": [
+                                                    {
+                                                        "time": tempo_ancora_sub,
+                                                        "position": "aboveBar",
+                                                        "color": "#FFA726",
+                                                        "shape": "circle",
+                                                        "size": 0.3,
+                                                        "text": f"st {cod_s}",
+                                                    }
+                                                ],
                                             },
                                             {
                                                 "type": "Line",
@@ -1634,10 +1891,20 @@ with multi_graficos:
                                                     "priceLineVisible": False,
                                                     "lastValueVisible": True,
                                                     "crosshairMarkerVisible": False,
-                                                    "title": f"be {cod_s}",
                                                 },
+                                                "markers": [
+                                                    {
+                                                        "time": tempo_ancora_sub,
+                                                        "position": "belowBar",
+                                                        "color": "#00E5FF",
+                                                        "shape": "circle",
+                                                        "size": 0.3,
+                                                        "text": f"be {cod_s}",
+                                                    }
+                                                ],
                                             },
                                         ])
+
 
                                 lightweight_charts_v5_component(
                                     name=f"subplot_3m_{ticker_atual}_{mostrar_puts_sub}_{len(puts_sub_ativo)}",
@@ -2861,6 +3128,12 @@ with aba_opcoes:
             salvar_estado_supabase()
             st.rerun()
 
+
+
+
+
+
+
     if st.session_state["puts_vendidas"]:
         hoje_sp = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
         linhas_carteira_puts = []
@@ -2875,7 +3148,7 @@ with aba_opcoes:
             dt_venc_p = datetime.strptime(pos["Vencimento"], "%Y-%m-%d").date()
             dias_rest = (dt_venc_p - hoje_sp).days
 
-            spot_p = mapa_cotacoes.get(tk_p, (preco_spot if tk_p == ativo_op else k_p, 0.0))
+            spot_p = float(mapa_cotacoes.get(tk_p, (preco_spot if tk_p == ativo_op else k_p, 0.0))[0])
             dist_exerc = ((spot_p - k_p) / k_p) * 100.0
             be_p = k_p - prem_rec_p
 
@@ -2938,6 +3211,11 @@ with aba_opcoes:
         )
 
 
+
+
+
+
+
         if "editando_put_idx" not in st.session_state:
             st.session_state["editando_put_idx"] = None
 
@@ -2962,7 +3240,7 @@ with aba_opcoes:
                 label_visibility="collapsed",
                 key="sel_ger_put",
             )
-            idx_put_sel = int(sel_put_acao.split(".")) - 1
+            idx_put_sel = int(sel_put_acao.split(".")[0]) - 1
 
         with c_ed_p:
             if st.button("✏️ Editar", width="stretch", key="btn_edit_put"):
