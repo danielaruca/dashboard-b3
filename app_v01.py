@@ -329,10 +329,6 @@ st.markdown(
             padding-top: 0.35rem !important;
             padding-bottom: 0 !important;
         }
-        [data-testid="stSidebarUserContent"] {
-            padding-top: 0.25rem !important;
-        }
-
 
 
         
@@ -347,14 +343,6 @@ st.markdown(
             padding-left: 0.75rem !important;
             padding-right: 0.75rem !important;
             padding-top: 0.25rem !important;
-        }
-
-        
-        /* Estiliza o botão Atualizar Cotações com quebra de linha compacta */
-        [data-testid="stSidebar"] .st-key-btn_atualizar_wl button p {
-            white-space: pre-line !important;
-            line-height: 1.25 !important;
-            font-size: 0.82rem !important;
         }
 
 
@@ -392,22 +380,137 @@ def _requisitar_brapi(ticker_limpo: str, periodo: str, intervalo: str, token: st
         raise RuntimeError("A resposta da Brapi não retornou histórico de preços.")
     return dados
 
+
+
+
+
+
+
+
+
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _requisitar_yahoo_historico(ticker_limpo: str, periodo: str, intervalo: str) -> pd.DataFrame:
+    host_yf = ".".join(["query1", "finance", "yahoo", "com"])
+    url_yf = "/".join([f"https://{host_yf}", "v8", "finance", "chart", f"{ticker_limpo}.SA"])
+    headers_yf = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    }
+
+    resp = requests.get(
+        url_yf,
+        params={"range": periodo, "interval": intervalo},
+        headers=headers_yf,
+        timeout=12,
+    )
+    resp.raise_for_status()
+    res = resp.json().get("chart", {}).get("result", [])
+    if not res:
+        return pd.DataFrame()
+
+    bloco = res[0]
+    meta = bloco.get("meta") or {}
+    timestamps = bloco.get("timestamp") or []
+    quote = (bloco.get("indicators", {}).get("quote") or [{}])[0]
+    adj_list = (bloco.get("indicators", {}).get("adjclose") or [{}])[0].get("adjclose")
+
+    if not timestamps or not quote:
+        return pd.DataFrame()
+
+    df_yf = pd.DataFrame({
+        "date": timestamps,
+        "open": quote.get("open"),
+        "high": quote.get("high"),
+        "low": quote.get("low"),
+        "close": quote.get("close"),
+        "volume": quote.get("volume"),
+    })
+    if adj_list and len(adj_list) == len(df_yf):
+        df_yf["adjustedClose"] = adj_list
+
+    # Remove eventuais velas incompletas/vazias antes de sincronizar o último pregão
+    df_yf = df_yf.dropna(subset=["open", "high", "low", "close"]).reset_index(drop=True)
+
+    # Sincroniza a cotação mais recente com meta.regularMarketPrice (evita atraso de fechamento do candle)
+    preco_mercado = meta.get("regularMarketPrice")
+    ts_mercado = meta.get("regularMarketTime")
+    if preco_mercado and not df_yf.empty:
+        preco_f = float(preco_mercado)
+        dt_ult_serie = pd.to_datetime(df_yf.loc[df_yf.index[-1], "date"], unit="s").date()
+        dt_mercado = pd.to_datetime(ts_mercado, unit="s").date() if ts_mercado else dt_ult_serie
+
+        # Se o pregão mais recente ainda não entrou como linha na série histórica, cria a vela do dia
+        if dt_mercado > dt_ult_serie and intervalo == "1d":
+            nova_linha = {
+                "date": int(ts_mercado),
+                "open": preco_f,
+                "high": preco_f,
+                "low": preco_f,
+                "close": preco_f,
+                "volume": 0,
+            }
+            if "adjustedClose" in df_yf.columns:
+                nova_linha["adjustedClose"] = preco_f
+            df_yf = pd.concat([df_yf, pd.DataFrame([nova_linha])], ignore_index=True)
+        else:
+            df_yf.loc[df_yf.index[-1], "close"] = preco_f
+            if "adjustedClose" in df_yf.columns:
+                df_yf.loc[df_yf.index[-1], "adjustedClose"] = preco_f
+            if preco_f > float(df_yf.loc[df_yf.index[-1], "high"]):
+                df_yf.loc[df_yf.index[-1], "high"] = preco_f
+            if preco_f < float(df_yf.loc[df_yf.index[-1], "low"]):
+                df_yf.loc[df_yf.index[-1], "low"] = preco_f
+
+    return df_yf
+
+
+
+
+
+
+
+
+
+
+
+
+
 def carregar_dados_brapi(ticker: str, periodo: str, intervalo: str, token: str = "") -> tuple[pd.DataFrame, str]:
     ticker_limpo = ticker.replace(".SA", "").strip().upper()
+    df = pd.DataFrame()
+    erro_brapi = ""
+    fonte_usada = "Brapi"
+
+    # 1. Tenta primeiro pela Brapi
     try:
         dados = _requisitar_brapi(ticker_limpo, periodo, intervalo, token)
+        historico = dados["results"][0]["historicalDataPrice"]
+        df = pd.DataFrame(historico)
+        fonte_usada = "Brapi"
     except Exception as e:
-        return pd.DataFrame(), str(e)
+        erro_brapi = str(e)
 
-    historico = dados["results"][0]["historicalDataPrice"]
-    df = pd.DataFrame(historico)
+    # 2. Fallback automático para Yahoo Finance (.SA)
     if df.empty:
-        return df, "Histórico vazio para este ativo/período."
+        try:
+            df = _requisitar_yahoo_historico(ticker_limpo, periodo, intervalo)
+            fonte_usada = "Yahoo Finance"
+        except Exception as e_yf:
+            return pd.DataFrame(), f"Brapi: {erro_brapi} | Yahoo: {e_yf}"
+
+    if df.empty:
+        return df, erro_brapi or "Histórico vazio para este ativo/período."
+
+
+
 
     df["time"] = pd.to_datetime(df["date"], unit="s").dt.strftime("%Y-%m-%d")
     df = df.sort_values("time").drop_duplicates(subset=["time"]).reset_index(drop=True)
 
     colunas_preco = ["open", "high", "low", "close"]
+    for col in colunas_preco:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
     df = df.dropna(subset=colunas_preco)
     df = df[(df["open"] > 0) & (df["high"] > 0) & (df["low"] > 0) & (df["close"] > 0)].copy()
 
@@ -422,7 +525,6 @@ def carregar_dados_brapi(ticker: str, periodo: str, intervalo: str, token: str =
 
     df["EMA_17"] = df["close"].ewm(span=17, adjust=False).mean()
     df["EMA_72"] = df["close"].ewm(span=72, adjust=False).mean()
-
     df["EMA_9"] = df["close"].ewm(span=9, adjust=False).mean()
     df["EMA_21"] = df["close"].ewm(span=21, adjust=False).mean()
 
@@ -430,7 +532,17 @@ def carregar_dados_brapi(ticker: str, periodo: str, intervalo: str, token: str =
     ganho = delta.where(delta > 0, 0.0).ewm(alpha=1 / 14, adjust=False).mean()
     perda = (-delta.where(delta < 0, 0.0)).ewm(alpha=1 / 14, adjust=False).mean()
     df["RSI"] = 100 - (100 / (1 + (ganho / perda)))
+
+    df.attrs["fonte"] = fonte_usada
+    df.attrs["erro_brapi"] = erro_brapi
+
     return df, ""
+
+
+
+
+
+
 
 
 
@@ -445,18 +557,18 @@ import json
 # quando quiser voltar para os 29 ativos no futuro, basta descomentar a lista completa,
 # comentar a reduzida e clicar novamente em ↩️ Padrão, no ⚙️ Gerenciar Watchlist B3 para carregar a nova lista
 
-# --- LISTA COMPLETA DE PRODUÇÃO (29 ATIVOS) ---
-# LISTA_CARTEIRA_PADRAO = [
-#     "BOVA11", "B3SA3", "BBAS3", "BBDC4", "BEEF3", "BPAC11", "BRAV3",
-#     "CMIN3", "CSNA3", "CYRE3", "DIRR3", "EGIE3", "EQTL3", "GGBR4",
-#     "HYPE3", "ITUB4", "KLBN11", "MBRF3", "MRVE3", "PETR4", "PRIO3",
-#     "RADL3", "RENT3", "SMAL11", "USIM5", "VALE3", "VAMO3", "VBBR3", "WEGE3",
-# ]
-
-# --- LISTA REDUZIDA DE DESENVOLVIMENTO (6 ATIVOS) ---
+# #--- LISTA COMPLETA DE PRODUÇÃO (29 ATIVOS) ---
 LISTA_CARTEIRA_PADRAO = [
-    "BOVA11", "BBAS3", "ITUB4", "MRVE3", "PETR4", "VALE3",
+    "BOVA11", "B3SA3", "BBAS3", "BBDC4", "BEEF3", "BPAC11", "BRAV3",
+    "CMIN3", "CSNA3", "CYRE3", "DIRR3", "EGIE3", "EQTL3", "GGBR4",
+    "HYPE3", "ITUB4", "KLBN11", "MBRF3", "MRVE3", "PETR4", "PRIO3",
+    "RADL3", "RENT3", "SMAL11", "USIM5", "VALE3", "VAMO3", "VBBR3", "WEGE3",
 ]
+
+# # --- LISTA REDUZIDA DE DESENVOLVIMENTO (6 ATIVOS) ---
+# LISTA_CARTEIRA_PADRAO = [
+#     "BOVA11", "BBAS3", "ITUB4", "MRVE3", "PETR4", "VALE3",
+# ]
 
 
 SUPABASE_URL = st.secrets.get("SUPABASE_URL", "").rstrip("/")
@@ -723,14 +835,30 @@ def executar_varredura_unificada():
         barra.progress((idx + 1) / total_ativos, text=texto_barra)
         df_s, err_s = carregar_dados_brapi(ticker_scan, "3mo", "1d", token_brapi)
 
+        # 👇 PONTO 1: Capture a fonte logo após carregar df_s
+        fonte_s = df_s.attrs.get("fonte", "Brapi") if not df_s.empty else "Brapi"
 
-        # Captura a URL do logo oficial da empresa direto do cache da Brapi
-        logo_url = ""
+
+
+
+
+
+
+        # Captura a URL do logo oficial (API Brapi ou CDN público sem consumo de cota)
+        host_icons = ".".join(["icons", "brapi", "dev"])
+        logo_url = "/".join([f"https://{host_icons}", "icons", f"{ticker_scan}.svg"])
         try:
             dados_brutos = _requisitar_brapi(ticker_scan, "3mo", "1d", token_brapi)
-            logo_url = dados_brutos.get("results", [{}])[0].get("logourl", "")
+            logo_api = dados_brutos.get("results", [{}])[0].get("logourl", "")
+            if logo_api:
+                logo_url = logo_api
         except Exception:
             pass
+
+
+
+
+
 
 
         if not df_s.empty and len(df_s) >= 4:
@@ -786,6 +914,8 @@ def executar_varredura_unificada():
 
             alerta_vol = f"🔥 {vol_relativo:.0f}%" if vol_relativo >= 150 else f"{vol_relativo:.0f}%"
 
+
+
             # 1. Alimenta Aba 2 (Scanner)
             resultados_scan.append({
                 "Ativo": ticker_scan,
@@ -798,6 +928,7 @@ def executar_varredura_unificada():
                 "EMA 17/72 (3D)": sinal_ema,
                 "Vol. vs MM20": alerta_vol,
                 "Logo": logo_url,
+                "Fonte": fonte_s,  # 👈 PONTO 2: Adicione aqui
             })
 
             # 2. Alimenta Aba 3 (Grade de Subplots)
@@ -818,7 +949,11 @@ def executar_varredura_unificada():
                 "rsi": rsi_v,
                 "candles": candles_sub,
                 "erro": "",
+                "Fonte": fonte_s,  # 👈 PONTO 3: Adicione aqui
             })
+
+
+
         else:
             erros_scan.append(f"{ticker_scan}: {err_s}")
             dados_grade.append({
@@ -843,6 +978,9 @@ def executar_varredura_unificada():
 # Carrega os preços da Watchlist, Scanner e Subplots automaticamente na primeira abertura
 if "df_scanner" not in st.session_state:
     executar_varredura_unificada()
+
+
+
 
 
 
@@ -920,10 +1058,15 @@ with st.sidebar:
 
     ult_leitura_txt = st.session_state.get("ultima_atualizacao", "")
 
+
+
+
     if st.button("🔄 Atualizar Cotações", width="stretch", key="btn_atualizar_wl"):
         _requisitar_brapi.clear()
+        _requisitar_yahoo_historico.clear()
         executar_varredura_unificada()
         st.rerun()
+
 
 
 
@@ -947,6 +1090,10 @@ with st.sidebar:
 
 
 
+
+
+
+
     # Busca preços, variações e gatilhos técnicos já carregados na sessão
     mapa_cotacoes = {}
     mapa_badges_wl = {}
@@ -959,7 +1106,10 @@ with st.sidebar:
         if "Logo" in st.session_state["df_scanner"].columns:
             mapa_logos = dict(zip(st.session_state["df_scanner"]["Ativo"], st.session_state["df_scanner"]["Logo"]))
 
-
+    mapa_fontes = {}
+    if "df_scanner" in st.session_state and not st.session_state["df_scanner"].empty:
+        if "Fonte" in st.session_state["df_scanner"].columns:
+            mapa_fontes = dict(zip(st.session_state["df_scanner"]["Ativo"], st.session_state["df_scanner"]["Fonte"]))
 
     # Mapeia alvos de preço atingidos
     alvos_atingidos = set()
@@ -1067,7 +1217,24 @@ with st.sidebar:
                 f'[data-testid="stSidebar"] .st-key-wl_{tk_css} button {{ background-image: url("{url_css}") !important; }}'
             )
 
+
+    for tk_f, fonte_f in mapa_fontes.items():
+        if fonte_f == "Yahoo Finance":
+            regras_css_logos.append(
+                f'[data-testid="stSidebar"] .st-key-wl_{tk_f} {{ position: relative !important; }}'
+                f'[data-testid="stSidebar"] .st-key-wl_{tk_f}::after {{ '
+                f'content: "•"; position: absolute; right: -8px; top: 50%; transform: translateY(-50%); '
+                f'color: #CE93D8; font-size: 0.95rem; font-weight: 900; pointer-events: none; }}'
+            )
+
+
+
     st.markdown(f"<style>{''.join(regras_css_logos)}</style>", unsafe_allow_html=True)
+
+
+
+
+
 
 
 
@@ -1148,6 +1315,46 @@ with st.sidebar:
 
 
 
+
+
+
+    # Status da API de Cotações (Brapi vs. Fallback Yahoo Finance)
+    df_sc_status = st.session_state.get("df_scanner", pd.DataFrame())
+    if not df_sc_status.empty and "Fonte" in df_sc_status.columns:
+        total_sc = len(df_sc_status)
+        qtd_yf = int((df_sc_status["Fonte"] == "Yahoo Finance").sum())
+        motivo_fb = str(st.session_state.get("motivo_fallback_brapi", "")).lower()
+        erros_sc_txt = (" ".join(st.session_state.get("erros_scanner", [])) + " " + motivo_fb).lower()
+        limite_atingido = any(p in erros_sc_txt for p in ["429", "limit", "quota", "plan", "exceeded"])
+
+        if qtd_yf == 0:
+            cor_borda, cor_bg, cor_txt = "rgba(38, 166, 154, 0.35)", "rgba(38, 166, 154, 0.08)", "#80CBC4"
+            texto_status = "📡 API: <b>Brapi Ativa</b> (100%)"
+        elif qtd_yf == total_sc:
+            cor_borda, cor_bg, cor_txt = "rgba(255, 167, 38, 0.40)", "rgba(255, 167, 38, 0.10)", "#FFB74D"
+            motivo_txt = "Limite Brapi atingido" if limite_atingido else "Brapi indisponível"
+            texto_status = f"⚡ Fallback Yahoo: <b>{motivo_txt}</b>"
+        else:
+            cor_borda, cor_bg, cor_txt = "rgba(77, 166, 255, 0.35)", "rgba(77, 166, 255, 0.08)", "#90CAF9"
+            texto_status = f"📡 API: <b>{total_sc - qtd_yf} Brapi</b> • <b>{qtd_yf} Yahoo</b>"
+
+        st.markdown(
+            f'<div style="border: 1px solid {cor_borda}; background: {cor_bg}; color: {cor_txt}; '
+            f'border-radius: 0.5rem; padding: 0.48rem 0.75rem; font-size: 0.85rem; line-height: 1.4; '
+            f'display: flex; align-items: center; gap: 6px; margin-top: 2px; margin-bottom: 18px;">'
+            f'{texto_status}'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+
+
+        
+
+
+
+
+
+
     # Painel de Exportação e Importação de Backup (.json) na Sidebar
     # 1. Bloco focado apenas na conexão em tempo real com o Supabase (status visível no título)
     conectado_supa = bool(SUPABASE_URL and SUPABASE_KEY)
@@ -1197,6 +1404,8 @@ with st.sidebar:
                             st.session_state["alertas_preco"] = conteudo_imp["alertas_preco"]
                         if "puts_vendidas" in conteudo_imp:
                             st.session_state["puts_vendidas"] = conteudo_imp["puts_vendidas"]
+                        if "ideias_app" in conteudo_imp:
+                            st.session_state["ideias_app"] = conteudo_imp["ideias_app"]
                         salvar_estado_supabase()
                         executar_varredura_unificada()
                         st.rerun()
@@ -1204,10 +1413,6 @@ with st.sidebar:
                     st.error(f"Arquivo inválido: {err_imp}")
 
 
-
-
-                except Exception as err_imp:
-                    st.error(f"Arquivo inválido: {err_imp}")
 
 
 
@@ -1330,6 +1535,15 @@ with aba_grafico:
 
 
 
+    fonte_graf = df.attrs.get("fonte", "Brapi") if not df.empty else "Brapi"
+    badge_fonte_graf = (
+        '<span style="background: rgba(171, 71, 188, 0.16); border: 1px solid #AB47BC; color: #CE93D8; '
+        'padding: 2px 8px; border-radius: 10px; font-size: 0.75rem; font-weight: 600;">⚡ Yahoo Finance (Fallback)</span>'
+        if fonte_graf == "Yahoo Finance"
+        else '<span style="background: rgba(38, 166, 154, 0.15); border: 1px solid #26A69A; color: #80CBC4; '
+        'padding: 2px 8px; border-radius: 10px; font-size: 0.75rem; font-weight: 600;">🟢 Brapi API</span>'
+    )
+
     # Título compacto com hierarquia visual + Logo oficial da empresa
     logo_grafico = mapa_logos.get(ativo, "")
     img_grafico_html = (
@@ -1343,14 +1557,19 @@ with aba_grafico:
         f"""
         <div style="margin: 2px 0 10px 0; display: flex; align-items: center; gap: 12px;">
             {img_grafico_html}
-            <div style="display: flex; align-items: baseline; gap: 10px;">
+            <div style="display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;">
                 <span style="font-size: 1.85rem; font-weight: 700; color: #FAFAFA;">{ativo}</span>
                 <span style="font-size: 1.05rem; font-weight: 500; color: #8A93A6;">{tf_label} &nbsp;•&nbsp; ({len(df)} pregões)</span>
+                {badge_fonte_graf}
             </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
+
+
+
+
 
 
     if df.empty:
@@ -1426,14 +1645,29 @@ with aba_grafico:
         df_plot = df.copy()
 
 
+
     candles = [
         {"time": r["time"], "open": float(r["open"]), "high": float(r["high"]), "low": float(r["low"]), "close": float(r["close"])}
         for _, r in df_plot.iterrows()
     ]
 
+    # 1 dia útil futuro para dar respiro de 1 pregão à direita sem distorcer o Candlestick
+    data_respiro = []
+    if candles:
+        dt_ult_graf = datetime.strptime(candles[-1]["time"], "%Y-%m-%d").date()
+        passo_dias = 7 if intervalo == "1wk" else 1
+        while not data_respiro:
+            dt_ult_graf += timedelta(days=passo_dias)
+            if dt_ult_graf.weekday() < 5:
+                data_respiro.append({"time": dt_ult_graf.strftime("%Y-%m-%d")})
+
     series_principal = [
         {"type": "Candlestick", "data": candles, "options": {"upColor": "#26A69A", "downColor": "#EF5350", "borderVisible": False, "wickUpColor": "#26A69A", "wickDownColor": "#EF5350"}},
-    ]   
+        {"type": "Line", "data": data_respiro, "options": {"color": "rgba(0,0,0,0)", "priceLineVisible": False, "lastValueVisible": False, "crosshairMarkerVisible": False}},
+    ]
+
+
+
 
     if par_medias in ["EMA 17 / 72", "Ambas (9, 17, 21 e 72)"]:
         ema_17_data = [{"time": r["time"], "value": float(r["EMA_17"])} for _, r in df_plot.dropna(subset=["EMA_17"]).iterrows()]
@@ -1534,29 +1768,29 @@ with aba_grafico:
 
 
 
-
-
-
-
-
     df_rsi = df_plot.dropna(subset=["RSI"])
     rsi_data = [{"time": r["time"], "value": float(r["RSI"])} for _, r in df_rsi.iterrows()]
+    rsi_data.extend(data_respiro)  
+    
     linha_70 = [{"time": r["time"], "value": 70.0} for _, r in df_rsi.iterrows()]
     linha_30 = [{"time": r["time"], "value": 30.0} for _, r in df_rsi.iterrows()]
+
+
+
+
 
     layout_base = {
         "layout": {"background": {"color": "#131722"}, "textColor": "#D1D4DC"},
         "grid": {"vertLines": {"color": "rgba(42, 46, 57, 0.5)"}, "horzLines": {"color": "rgba(42, 46, 57, 0.5)"}},
-    }
+        "handleScroll": {"mouseWheel": False}, "handleScale": {"mouseWheel": False},
+        "timeScale": {"rightOffset": 1,}, # desloca candles 1 pregoes para a esquerda
+        }
 
 
     st.markdown(
         f'<div style="text-align: right; font-size: 0.82rem; margin-bottom: 4px;">{legenda_emas_html}</div>',
         unsafe_allow_html=True,
     )
-
-
-
 
 
     st.markdown(
@@ -1658,16 +1892,34 @@ with aba_scanner:
         if df_res.empty:
             st.info(f"Nenhum ativo encontrado com o filtro **{filtro_condicao}**.")
         else:
+
+
             st.dataframe(
                 df_res,
                 width="stretch",
                 hide_index=True,
+                column_order=[
+                    "Logo",
+                    "Ativo",
+                    "RSI (14)",
+                    "Condição",
+                    "EMA 9/21 (3D)",
+                    "EMA 17/72 (3D)",
+                    "Vol. vs MM20",
+                    "Fonte",
+                    "Data",
+                    "Variação (%)",
+                    "Fechamento (R$)",
+                ],
                 column_config={
+                    "Logo": st.column_config.ImageColumn("", width="small"),
                     "Fechamento (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
                     "Variação (%)": st.column_config.NumberColumn(format="%+.2f%%"),
                     "RSI (14)": st.column_config.ProgressColumn(format="%.2f", min_value=0, max_value=100),
                 },
             )
+
+
 
             csv_scanner = df_res.to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig")
             st.download_button(
@@ -1735,6 +1987,7 @@ with multi_graficos:
                 "fixLeftEdge": True,   # Trava a borda esquerda no início dos 3 meses
                 "fixRightEdge": True,  # Trava a borda direita no último pregão
             },
+            "handleScroll": {"mouseWheel": False}, "handleScale": {"mouseWheel": False}
         }
 
         # Aplica o filtro rápido de IFR na grade visual
@@ -1748,7 +2001,6 @@ with multi_graficos:
         if not lista_exibicao:
             st.info(f"Nenhum ativo encontrado com o filtro **{filtro_ifr_grade}** no momento.")
 
-        num_colunas = 3
 
         # Gera CSS usando a classe exata (.st-key-box_sub_TICKER) que o Streamlit cria automaticamente
         # Gera marca d'água tipográfica com o código do ativo no centro de cada gráfico (estilo TradingView)
@@ -1795,15 +2047,6 @@ with multi_graficos:
                             if item["candles"]:
                                 var = item["var_diaria"]
                                 rsi = item["rsi"]
-                                cor_var = "green" if var >= 0 else "red"
-
-                                if rsi >= 70:
-                                    texto_ifr = f":red[IFR: {rsi:.1f}]"
-                                elif rsi <= 30:
-                                    texto_ifr = f":green[IFR: {rsi:.1f}]"
-                                else:
-                                    texto_ifr = f"IFR: {rsi:.1f}"
-
 
                                 cor_var_hex = "#26A69A" if var >= 0 else "#EF5350"
 
@@ -1815,11 +2058,23 @@ with multi_graficos:
                                 else:
                                     cor_ifr_hex = "#D1D4DC"
 
+
+
+
+
                                 url_logo_sub = mapa_logos.get(ticker_atual, "")
                                 img_sub_html = (
                                     f'<img src="{url_logo_sub}" width="18" height="18" '
                                     f'style="border-radius: 3px; object-fit: contain; flex-shrink: 0;">'
                                     if url_logo_sub
+                                    else ""
+                                )
+
+                                # 👇 COLE AQUI O BADGE DO YAHOO FINANCE
+                                badge_sub_yf = (
+                                    '<span title="Alimentado via Fallback Yahoo Finance" '
+                                    'style="font-size: 0.72rem; color: #CE93D8; font-weight: 600;">⚡YF</span>'
+                                    if item.get("Fonte") == "Yahoo Finance"
                                     else ""
                                 )
 
@@ -1833,10 +2088,15 @@ with multi_graficos:
                                         <span style="font-weight: 700; color: {cor_var_hex};">({var:+.2f}%)</span>
                                         <span style="color: #6C7386;">|</span>
                                         <span style="font-weight: 600; color: {cor_ifr_hex};">IFR: {rsi:.1f}</span>
+                                        {badge_sub_yf}
                                     </div>
                                     """,
                                     unsafe_allow_html=True,
                                 )
+
+
+
+
 
 
                                 series_sub = [
@@ -2004,7 +2264,6 @@ with aba_mercado:
     usd_val, usd_pct = extrair_fx("USDBRL")
     eur_val, eur_pct = extrair_fx("EURBRL")
     btc_val, btc_pct = extrair_fx("BTCBRL")
-    xau_usd, xau_pct = extrair_fx("XAUUSD")
 
     brent_val, brent_pct = extrair_fx("BRENT")
     df_gold11, _ = carregar_dados_brapi("GOLD11", "3mo", "1d", token_brapi)
@@ -3175,6 +3434,7 @@ with aba_opcoes:
             )
 
             linhas_carteira_puts.append({
+                "Logo": mapa_logos.get(tk_p, ""),
                 "Opção": pos["Codigo"],
                 "Ativo": tk_p,
                 "Vencimento": dt_venc_p.strftime("%d/%m/%Y"),
@@ -3189,6 +3449,7 @@ with aba_opcoes:
                 "Garantia (R$)": garantia_pos,
                 "Status": status_pos,
             })
+
 
         kp1, kp2, kp3 = st.columns(3)
         kp1.metric("Posições Abertas", len(linhas_carteira_puts), border=True)
@@ -3209,7 +3470,14 @@ with aba_opcoes:
             df_carteira_puts,
             width="stretch",
             hide_index=True,
+            column_order=[
+                "Logo", "Opção", "Ativo", "Vencimento", "Dias",
+                "Spot (R$)", "Strike (R$)", "Breakeven (R$)",
+                "Dist. Exercício", "Qtd", "Prêmio Rec.",
+                "Crédito Total (R$)", "Garantia (R$)", "Status",
+            ],
             column_config={
+                "Logo": st.column_config.ImageColumn("", width="small"),
                 "Spot (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
                 "Strike (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
                 "Breakeven (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
@@ -3351,18 +3619,21 @@ with aba_opcoes:
     st.caption("Ativos ordenados pelo menor IFR (14) — papéis descontados onde os prêmios de Put costumam oferecer melhor relação risco/retorno.")
 
     if "df_scanner" in st.session_state and not st.session_state["df_scanner"].empty:
-        df_cand = st.session_state["df_scanner"][["Ativo", "Fechamento (R$)", "Variação (%)", "RSI (14)", "Condição", "EMA 9/21 (3D)"]].copy()
+        df_cand = st.session_state["df_scanner"][["Logo", "Ativo", "Fechamento (R$)", "Variação (%)", "RSI (14)", "Condição", "EMA 9/21 (3D)"]].copy()
         df_cand = df_cand.sort_values("RSI (14)", ascending=True).head(10).reset_index(drop=True)
         st.dataframe(
             df_cand,
             width="stretch",
             hide_index=True,
+            column_order=["Logo", "Ativo", "Fechamento (R$)", "Variação (%)", "RSI (14)", "Condição", "EMA 9/21 (3D)"],
             column_config={
+                "Logo": st.column_config.ImageColumn("", width="small"),
                 "Fechamento (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
                 "Variação (%)": st.column_config.NumberColumn(format="%+.2f%%"),
                 "RSI (14)": st.column_config.ProgressColumn(format="%.2f", min_value=0, max_value=100),
             },
         )
+
 
 
 
@@ -3880,6 +4151,7 @@ with aba_fundamentos:
                 cagr_luc_i, _, _, _ = _obter_cagr_dre(df_item, "netIncome")
 
                 linhas_comp_f.append({
+                    "Logo": mapa_logos.get(tk_f, ""),
                     "Ativo": tk_f,
                     "Setor": pf_i.get("sector") or "—",
                     "Cotação (R$)": p_i,
@@ -3902,7 +4174,12 @@ with aba_fundamentos:
             df_cf,
             width="stretch",
             hide_index=True,
+            column_order=[
+                "Logo", "Ativo", "Setor", "Cotação (R$)", "P/L", "P/VP",
+                "ROE (%)", "Margem Líq. (%)", "CAGR Rec. (%)", "CAGR Luc. (%)", "Fonte",
+            ],
             column_config={
+                "Logo": st.column_config.ImageColumn("", width="small"),
                 "Cotação (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
                 "P/L": st.column_config.NumberColumn(format="%.2fx"),
                 "P/VP": st.column_config.NumberColumn(format="%.2fx"),
@@ -3912,6 +4189,7 @@ with aba_fundamentos:
                 "CAGR Luc. (%)": st.column_config.NumberColumn(format="%+.2f%%"),
             },
         )
+
         csv_fund = df_cf.to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig")
         st.download_button(
             label="📥 Baixar Comparativo Fundamentalista (CSV)",
@@ -3925,7 +4203,7 @@ with aba_fundamentos:
 
 
 with aba_ideias:
-    st.title("💡 Banco de Ideias & Roadmap do Terminal")
+    st.title("💡 Banco de Ideias")
     st.caption("Registre sugestões de melhorias, acompanhe o autor e gerencie o status de implementação (sincronizado com a nuvem).")
 
     OPCOES_STATUS_IDEIA = [
@@ -4255,7 +4533,22 @@ with aba_guia:
             * **Comparativo da Watchlist:** Permite carregar lado a lado os múltiplos e CAGRs de todas as ações da carteira (excluindo ETFs) com exportação em **CSV**.
             """
         )
- 
+
+
+
+    with st.container(border=True):
+        st.subheader("💡 Aba 9: IDEIAS")
+        st.markdown(
+            r"""
+            Banco de ideias e roadmap colaborativo sincronizado em tempo real com a nuvem (**Supabase**):
+            * **Cadastro & Rastreamento:** Permite registrar sugestões de melhorias com **Título**, **Descrição**, **Autor** e **Status de Implementação** (`💡 Nova Ideia`, `🔍 Em Análise`, `🚧 Em Desenvolvimento`, `✅ Implementada`, `⏸️ Arquivada`).
+            * **Filtros, Edição & Exportação:** Conta com indicadores de progresso, filtros combinados por status e autor, edição rápida inline e exportação completa em **CSV**.
+            """
+        )
+
+
+
+
     st.divider()
 
     # 3. Metodologia dos Indicadores
