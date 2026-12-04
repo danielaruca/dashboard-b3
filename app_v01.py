@@ -611,8 +611,10 @@ def salvar_estado_supabase() -> bool:
         "cfg_alertas": st.session_state.get("cfg_alertas", {}),
         "alertas_preco": st.session_state.get("alertas_preco", []),
         "puts_vendidas": st.session_state.get("puts_vendidas", []),
+        "acoes_carteira": st.session_state.get("acoes_carteira", []),
         "ideias_app": st.session_state.get("ideias_app", []),
     }
+
 
     payload = {
         "id": "perfil_principal",
@@ -650,6 +652,8 @@ if "supabase_carregado" not in st.session_state:
             st.session_state["alertas_preco"] = dados_nuvem["alertas_preco"]
         if "puts_vendidas" in dados_nuvem:
             st.session_state["puts_vendidas"] = dados_nuvem["puts_vendidas"]
+        if "acoes_carteira" in dados_nuvem:
+            st.session_state["acoes_carteira"] = dados_nuvem["acoes_carteira"]
         if "ideias_app" in dados_nuvem:
             st.session_state["ideias_app"] = dados_nuvem["ideias_app"]
     st.session_state["supabase_carregado"] = True
@@ -668,6 +672,8 @@ if "alertas_preco" not in st.session_state:
     st.session_state["alertas_preco"] = []
 if "puts_vendidas" not in st.session_state:
     st.session_state["puts_vendidas"] = []
+if "acoes_carteira" not in st.session_state:
+    st.session_state["acoes_carteira"] = []
 if "ideias_app" not in st.session_state:
     st.session_state["ideias_app"] = []
 
@@ -975,11 +981,11 @@ def executar_varredura_unificada():
     st.session_state["ultima_atualizacao"] = datetime.now(ZoneInfo("America/Sao_Paulo")).strftime("%d/%m/%Y %H:%M:%S")
 
 
-# Carrega os preços da Watchlist, Scanner e Subplots automaticamente na primeira abertura
-if "df_scanner" not in st.session_state:
-    executar_varredura_unificada()
 
 
+# # Carrega os preços da Watchlist, Scanner e Subplots automaticamente na primeira abertura
+# if "df_scanner" not in st.session_state:
+#     executar_varredura_unificada()
 
 
 
@@ -1100,16 +1106,37 @@ with st.sidebar:
     cfg_a = st.session_state["cfg_alertas"]
 
 
-    # Mapeia os logos
-    mapa_logos = {}
+
+    # Mapeia os logos diretamente via CDN público (funciona mesmo antes da varredura inicial)
+    host_icons_sb = ".".join(["icons", "brapi", "dev"])
+    mapa_logos = {
+        tk_l: "/".join([f"https://{host_icons_sb}", "icons", f"{tk_l}.svg"])
+        for tk_l in LISTA_CARTEIRA_B3
+    }
     if "df_scanner" in st.session_state and not st.session_state["df_scanner"].empty:
         if "Logo" in st.session_state["df_scanner"].columns:
-            mapa_logos = dict(zip(st.session_state["df_scanner"]["Ativo"], st.session_state["df_scanner"]["Logo"]))
+            mapa_logos.update(dict(zip(st.session_state["df_scanner"]["Ativo"], st.session_state["df_scanner"]["Logo"])))
+
 
     mapa_fontes = {}
     if "df_scanner" in st.session_state and not st.session_state["df_scanner"].empty:
         if "Fonte" in st.session_state["df_scanner"].columns:
             mapa_fontes = dict(zip(st.session_state["df_scanner"]["Ativo"], st.session_state["df_scanner"]["Fonte"]))
+
+
+    # Mapeie os ativos com Opções e com Ações
+    ativos_com_put = {
+        p.get("Ativo", "").strip().upper()
+        for p in st.session_state.get("puts_vendidas", [])
+        if p.get("Ativo")
+    }
+    ativos_com_acao = {
+        a.get("Ativo", "").strip().upper()
+        for a in st.session_state.get("acoes_carteira", [])
+        if a.get("Ativo")
+    }
+
+
 
     # Mapeia alvos de preço atingidos
     alvos_atingidos = set()
@@ -1228,6 +1255,26 @@ with st.sidebar:
             )
 
 
+    for tk_pos in LISTA_CARTEIRA_B3:
+        tem_put = tk_pos in ativos_com_put
+        tem_acao = tk_pos in ativos_com_acao
+
+        if tem_put and tem_acao:
+            cor_borda_pos = "#26A69A"  # Verde: Opções + Ações em aberto
+        elif tem_put:
+            cor_borda_pos = "#FFA726"  # Laranja: Apenas Opções (Puts) em aberto
+        elif tem_acao:
+            cor_borda_pos = "#4DA6FF"  # Azul: Apenas Ações em carteira
+        else:
+            continue
+
+        regras_css_logos.append(
+            f'[data-testid="stSidebar"] .st-key-wl_{tk_pos} button {{ '
+            f'border: 1px solid {cor_borda_pos} !important; }}'
+        )
+
+
+
 
     st.markdown(f"<style>{''.join(regras_css_logos)}</style>", unsafe_allow_html=True)
 
@@ -1246,10 +1293,25 @@ with st.sidebar:
             destaque = "primary" if st.session_state["ativo_selecionado"] == ticker_w else "secondary"
             badge_w = mapa_badges_wl.get(ticker_w, "")
             rotulo_btn = f"{ticker_w} {badge_w}".strip()
-            if st.button(rotulo_btn, key=f"wl_{ticker_w}", type=destaque, width="stretch"):
+
+
+            # TOOLTIP na watchlist para esclarescer informar Puts em aberto e Ações em carteira =====================
+            dicas_btn = []
+            if ticker_w in ativos_com_put:
+                qtd_p_tk = sum(
+                    1 for p in st.session_state.get("puts_vendidas", [])
+                    if p.get("Ativo", "").strip().upper() == ticker_w
+                )
+                dicas_btn.append(f"🎯 {qtd_p_tk} Put(s) em aberto")
+            if ticker_w in ativos_com_acao:
+                dicas_btn.append("💼 Ações em carteira")
+
+            help_btn = " | ".join(dicas_btn) if dicas_btn else None
+
+            if st.button(rotulo_btn, key=f"wl_{ticker_w}", type=destaque, help=help_btn, width="stretch"):
                 st.session_state["ativo_selecionado"] = ticker_w
                 st.rerun()
-
+            # ========================================================================================================
 
 
         if ticker_w in mapa_cotacoes:
@@ -1372,6 +1434,8 @@ with st.sidebar:
             st.rerun()
 
 
+
+
     # 2. Bloco isolado para exportação e restauração manual via arquivo
     with st.expander("💾 Backup Local (.JSON)", expanded=False):
         pacote_export = {
@@ -1379,6 +1443,7 @@ with st.sidebar:
             "cfg_alertas": st.session_state["cfg_alertas"],
             "alertas_preco": st.session_state["alertas_preco"],
             "puts_vendidas": st.session_state["puts_vendidas"],
+            "acoes_carteira": st.session_state["acoes_carteira"],
             "ideias_app": st.session_state["ideias_app"],
         }
         json_backup = json.dumps(pacote_export, indent=2, ensure_ascii=False).encode("utf-8")
@@ -1404,6 +1469,8 @@ with st.sidebar:
                             st.session_state["alertas_preco"] = conteudo_imp["alertas_preco"]
                         if "puts_vendidas" in conteudo_imp:
                             st.session_state["puts_vendidas"] = conteudo_imp["puts_vendidas"]
+                        if "acoes_carteira" in conteudo_imp:
+                            st.session_state["acoes_carteira"] = conteudo_imp["acoes_carteira"]
                         if "ideias_app" in conteudo_imp:
                             st.session_state["ideias_app"] = conteudo_imp["ideias_app"]
                         salvar_estado_supabase()
@@ -1421,13 +1488,14 @@ with st.sidebar:
 
 
 
+
 # ==============================================================================
 
 
 
 
 
-aba_grafico, aba_scanner, multi_graficos, aba_mercado, aba_noticias, aba_alertas, aba_opcoes, aba_fundamentos, aba_ideias, aba_guia = st.tabs([
+aba_grafico, aba_scanner, multi_graficos, aba_mercado, aba_noticias, aba_alertas, aba_opcoes, aba_carteira, aba_fundamentos, aba_ideias, aba_guia = st.tabs([
     "📈 GRÁFICO",
     "🔍 SCANNER",
     "🗂️ MULTI-GRÁFICOS",
@@ -1435,10 +1503,12 @@ aba_grafico, aba_scanner, multi_graficos, aba_mercado, aba_noticias, aba_alertas
     "📰 NOTÍCIAS",
     "🔔 ALERTAS",
     "🎯 OPÇÕES",
+    "💼 CARTEIRA",
     "🏛️ FUNDAMENTOS",
     "💡 IDEIAS",
     "ℹ️ CRITÉRIOS",
 ])
+
 
 
 
@@ -1553,19 +1623,19 @@ with aba_grafico:
         else ""
     )
 
+    # 👇 SUBSTITUA O st.markdown LOGO ABAIXO POR ESTE (SEM ESPAÇOS À ESQUERDA NAS TAGS)
     st.markdown(
-        f"""
-        <div style="margin: 2px 0 10px 0; display: flex; align-items: center; gap: 12px;">
-            {img_grafico_html}
-            <div style="display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;">
-                <span style="font-size: 1.85rem; font-weight: 700; color: #FAFAFA;">{ativo}</span>
-                <span style="font-size: 1.05rem; font-weight: 500; color: #8A93A6;">{tf_label} &nbsp;•&nbsp; ({len(df)} pregões)</span>
-                {badge_fonte_graf}
-            </div>
-        </div>
-        """,
+        f'<div style="margin: 2px 0 10px 0; display: flex; align-items: center; gap: 12px;">'
+        f'{img_grafico_html}'
+        f'<div style="display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;">'
+        f'<span style="font-size: 1.85rem; font-weight: 700; color: #FAFAFA;">{ativo}</span>'
+        f'<span style="font-size: 1.05rem; font-weight: 500; color: #8A93A6;">{tf_label} &nbsp;•&nbsp; ({len(df)} pregões)</span>'
+        f'{badge_fonte_graf}'
+        f'</div>'
+        f'</div>',
         unsafe_allow_html=True,
     )
+
 
 
 
@@ -2829,6 +2899,8 @@ with aba_alertas:
             st.markdown("**Alertas de preço cadastrados:**")
             if "editando_alerta_idx" not in st.session_state:
                 st.session_state["editando_alerta_idx"] = None
+            if "confirmando_del_alerta_idx" not in st.session_state:
+                st.session_state["confirmando_del_alerta_idx"] = None
 
             for idx_ap, ap in enumerate(st.session_state["alertas_preco"]):
                 col_ap_txt, col_ap_edit, col_ap_del = st.columns([3.6, 0.85, 0.95])
@@ -2858,49 +2930,35 @@ with aba_alertas:
                     st.session_state["editando_alerta_idx"] = (
                         None if st.session_state["editando_alerta_idx"] == idx_ap else idx_ap
                     )
+                    st.session_state["confirmando_del_alerta_idx"] = None
                     st.rerun()
 
                 if col_ap_del.button("🗑️ Remover", key=f"del_ap_{idx_ap}", width="stretch"):
-                    st.session_state["alertas_preco"].pop(idx_ap)
-                    if st.session_state["editando_alerta_idx"] == idx_ap:
-                        st.session_state["editando_alerta_idx"] = None
-                    salvar_estado_supabase()
+                    st.session_state["confirmando_del_alerta_idx"] = (
+                        None if st.session_state["confirmando_del_alerta_idx"] == idx_ap else idx_ap
+                    )
+                    st.session_state["editando_alerta_idx"] = None
                     st.rerun()
 
-                # Painel de edição inline quando o usuário clica em "✏️ Editar"
-                if st.session_state["editando_alerta_idx"] == idx_ap:
+                # Painel de confirmação antes de remover o alerta
+                if st.session_state["confirmando_del_alerta_idx"] == idx_ap:
                     with st.container(border=True):
-                        ed1, ed2, ed3, ed4 = st.columns([1.3, 1.2, 0.9, 0.9])
-                        with ed1:
-                            opcoes_cond_ed = ["≥ (Romper Alta)", "≤ (Cair Abaixo)"]
-                            idx_cond_ed = 0 if ap["condicao"] == "≥" else 1
-                            nova_cond_ed = st.selectbox(
-                                "Nova Condição:",
-                                opcoes_cond_ed,
-                                index=idx_cond_ed,
-                                key=f"sel_ed_cond_{idx_ap}",
-                            )
-                        with ed2:
-                            novo_alvo_ed = st.number_input(
-                                "Novo Preço Alvo (R$):",
-                                min_value=0.01,
-                                value=float(ap["alvo"]),
-                                step=0.10,
-                                key=f"num_ed_alvo_{idx_ap}",
-                            )
-                        with ed3:
-                            st.markdown("<div style='padding-top: 28px;'></div>", unsafe_allow_html=True)
-                            if st.button("💾 Salvar", key=f"save_ed_ap_{idx_ap}", type="primary", width="stretch"):
-                                st.session_state["alertas_preco"][idx_ap]["condicao"] = "≥" if "≥" in nova_cond_ed else "≤"
-                                st.session_state["alertas_preco"][idx_ap]["alvo"] = float(novo_alvo_ed)
-                                st.session_state["editando_alerta_idx"] = None
+                        st.warning(f"Confirma a exclusão do alerta **{ap['ativo']} {ap['condicao']} R$ {ap['alvo']:.2f}**?")
+                        ca_del1, ca_del2, _ = st.columns([1.1, 1.0, 2.9])
+                        with ca_del1:
+                            if st.button("✅ Sim, remover", key=f"conf_del_ap_{idx_ap}", type="primary", width="stretch"):
+                                st.session_state["alertas_preco"].pop(idx_ap)
+                                st.session_state["confirmando_del_alerta_idx"] = None
+                                if st.session_state["editando_alerta_idx"] == idx_ap:
+                                    st.session_state["editando_alerta_idx"] = None
                                 salvar_estado_supabase()
+                                st.toast("Alerta removido.", icon="🗑️")
                                 st.rerun()
-                        with ed4:
-                            st.markdown("<div style='padding-top: 28px;'></div>", unsafe_allow_html=True)
-                            if st.button("✖️ Cancelar", key=f"canc_ed_ap_{idx_ap}", width="stretch"):
-                                st.session_state["editando_alerta_idx"] = None
+                        with ca_del2:
+                            if st.button("✖️ Cancelar", key=f"canc_del_ap_{idx_ap}", width="stretch"):
+                                st.session_state["confirmando_del_alerta_idx"] = None
                                 st.rerun()
+
 
 
     st.divider()
@@ -3434,6 +3492,7 @@ with aba_opcoes:
             )
 
             linhas_carteira_puts.append({
+                "#": idx_p + 1,
                 "Logo": mapa_logos.get(tk_p, ""),
                 "Opção": pos["Codigo"],
                 "Ativo": tk_p,
@@ -3466,17 +3525,20 @@ with aba_opcoes:
         )
 
         df_carteira_puts = pd.DataFrame(linhas_carteira_puts)
+        df_carteira_puts["#"] = df_carteira_puts["#"].apply(lambda n: f"\u00A0\u00A0{n}")
+
         st.dataframe(
             df_carteira_puts,
             width="stretch",
             hide_index=True,
             column_order=[
-                "Logo", "Opção", "Ativo", "Vencimento", "Dias",
+                "#", "Logo", "Opção", "Ativo", "Vencimento", "Dias",
                 "Spot (R$)", "Strike (R$)", "Breakeven (R$)",
                 "Dist. Exercício", "Qtd", "Prêmio Rec.",
                 "Crédito Total (R$)", "Garantia (R$)", "Status",
             ],
             column_config={
+                "#": st.column_config.TextColumn("\u00A0\u00A0#", width=45),
                 "Logo": st.column_config.ImageColumn("", width="small"),
                 "Spot (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
                 "Strike (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
@@ -3494,12 +3556,16 @@ with aba_opcoes:
 
 
 
+
+
         if "editando_put_idx" not in st.session_state:
             st.session_state["editando_put_idx"] = None
+        if "confirmando_enc_put_idx" not in st.session_state:
+            st.session_state["confirmando_enc_put_idx"] = None
 
         c_exp_p, c_sel_p, c_ed_p, c_rem_p = st.columns([1.3, 1.5, 0.7, 0.7])
         with c_exp_p:
-            csv_puts = df_carteira_puts.to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig")
+            csv_puts = df_carteira_puts.drop(columns=["Logo"], errors="ignore").to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig")
             st.download_button(
                 label="📥 Exportar Carteira (CSV)",
                 data=csv_puts,
@@ -3525,15 +3591,48 @@ with aba_opcoes:
                 st.session_state["editando_put_idx"] = (
                     None if st.session_state["editando_put_idx"] == idx_put_sel else idx_put_sel
                 )
+                st.session_state["confirmando_enc_put_idx"] = None
                 st.rerun()
 
         with c_rem_p:
             if st.button("🗑️ Encerrar", width="stretch", key="btn_enc_put"):
-                st.session_state["puts_vendidas"].pop(idx_put_sel)
-                if st.session_state["editando_put_idx"] == idx_put_sel:
-                    st.session_state["editando_put_idx"] = None
-                salvar_estado_supabase()
+                st.session_state["confirmando_enc_put_idx"] = (
+                    None if st.session_state["confirmando_enc_put_idx"] == idx_put_sel else idx_put_sel
+                )
+                st.session_state["editando_put_idx"] = None
                 st.rerun()
+
+        # Painel de confirmação antes de encerrar/excluir a posição da carteira
+        if (
+            st.session_state["confirmando_enc_put_idx"] is not None
+            and 0 <= st.session_state["confirmando_enc_put_idx"] < len(st.session_state["puts_vendidas"])
+        ):
+            idx_conf_p = st.session_state["confirmando_enc_put_idx"]
+            pos_conf = st.session_state["puts_vendidas"][idx_conf_p]
+
+            with st.container(border=True):
+                st.warning(
+                    f"Confirma encerrar/remover a posição **#{idx_conf_p + 1}: `{pos_conf['Codigo']}` ({pos_conf['Ativo']} • Strike R$ {pos_conf['Strike']:.2f} • {pos_conf['Qtd']}x)**?"
+                )
+                cp_del1, cp_del2, _ = st.columns([1.2, 1.0, 2.8])
+                with cp_del1:
+                    if st.button("✅ Sim, encerrar", key=f"conf_enc_put_{idx_conf_p}", type="primary", width="stretch"):
+                        st.session_state["puts_vendidas"].pop(idx_conf_p)
+                        st.session_state["confirmando_enc_put_idx"] = None
+                        if st.session_state["editando_put_idx"] == idx_conf_p:
+                            st.session_state["editando_put_idx"] = None
+                        salvar_estado_supabase()
+                        st.toast(f"Posição {pos_conf['Codigo']} encerrada.", icon="🗑️")
+                        st.rerun()
+                with cp_del2:
+                    if st.button("✖️ Cancelar", key=f"canc_enc_put_{idx_conf_p}", width="stretch"):
+                        st.session_state["confirmando_enc_put_idx"] = None
+                        st.rerun()
+
+
+
+
+
 
         if (
             st.session_state["editando_put_idx"] is not None
@@ -3640,12 +3739,244 @@ with aba_opcoes:
 
 
 
+#########################################################################################################
 
 
 
 
 
 
+
+with aba_carteira:
+    st.title("💼 Carteira de Ações (B3)")
+    st.caption("Controle suas posições em ações, preço médio, resultado aberto e integração automática com as bordas da Watchlist B3.")
+
+    hoje_cart_sp = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
+
+    # --- 1. FORMULÁRIO PARA REGISTRAR POSIÇÃO EM AÇÕES ---
+    with st.expander("➕ Registrar Posição / Compra de Ações", expanded=False):
+        ca_c1, ca_c2, ca_c3, ca_c4 = st.columns([1.2, 1.0, 1.0, 1.1])
+        with ca_c1:
+            idx_ac_padrao = (
+                LISTA_CARTEIRA_B3.index(st.session_state["ativo_selecionado"])
+                if st.session_state["ativo_selecionado"] in LISTA_CARTEIRA_B3
+                else 0
+            )
+            ac_ativo = st.selectbox("Ativo (B3):", LISTA_CARTEIRA_B3, index=idx_ac_padrao, key="sel_ac_cart")
+        with ca_c2:
+            ac_qtd = st.number_input("Quantidade:", min_value=1, max_value=1000000, value=100, step=100, key="num_ac_qtd")
+        with ca_c3:
+            preco_ref_ac = float(mapa_cotacoes.get(ac_ativo, (25.0, 0.0))[0] or 25.0)
+            ac_pm = st.number_input(
+                "Preço Médio (R$):",
+                min_value=0.01,
+                value=float(round(preco_ref_ac, 2)),
+                step=0.05,
+                format="%.2f",
+                key=f"num_ac_pm_{ac_ativo}",
+            )
+        with ca_c4:
+            ac_data = st.date_input("Data Compra:", value=hoje_cart_sp, format="DD/MM/YYYY", key="dt_ac_compra")
+
+        if st.button("💾 Salvar Posição na Carteira", type="primary", width="stretch", key="btn_add_acao_cart"):
+            st.session_state["acoes_carteira"].append({
+                "Ativo": ac_ativo,
+                "Qtd": int(ac_qtd),
+                "Preco_Medio": float(ac_pm),
+                "Data": ac_data.strftime("%Y-%m-%d"),
+            })
+            salvar_estado_supabase()
+            st.toast(f"Posição em {ac_ativo} adicionada!", icon="💼")
+            st.rerun()
+
+    st.divider()
+
+    # --- 2. TABELA CONSOLIDADA E MÉTRICAS DA CARTEIRA ---
+    if not st.session_state["acoes_carteira"]:
+        st.info("Nenhuma posição em ações registrada ainda. Utilize o painel acima para adicionar sua primeira posição.")
+    else:
+        linhas_acoes_cart = []
+        total_investido_ac = 0.0
+        total_atual_ac = 0.0
+
+        for idx_ac, pos_ac in enumerate(st.session_state["acoes_carteira"]):
+            tk_ac = pos_ac["Ativo"]
+            qtd_ac = int(pos_ac["Qtd"])
+            pm_ac = float(pos_ac["Preco_Medio"])
+            dt_ac_fmt = datetime.strptime(pos_ac.get("Data", hoje_cart_sp.strftime("%Y-%m-%d")), "%Y-%m-%d").strftime("%d/%m/%Y")
+
+            spot_ac = float(mapa_cotacoes.get(tk_ac, (0.0, 0.0))[0])
+            if spot_ac <= 0:
+                df_tmp_ac, _ = carregar_dados_brapi(tk_ac, "3mo", "1d", token_brapi)
+                spot_ac = float(df_tmp_ac.iloc[-1]["close"]) if not df_tmp_ac.empty else pm_ac
+
+            custo_tot = pm_ac * qtd_ac
+            valor_atual = spot_ac * qtd_ac
+            lucro_rs = valor_atual - custo_tot
+            lucro_pct = ((spot_ac - pm_ac) / pm_ac) * 100.0 if pm_ac > 0 else 0.0
+            tem_put_ac = tk_ac in ativos_com_put
+
+            total_investido_ac += custo_tot
+            total_atual_ac += valor_atual
+
+            linhas_acoes_cart.append({
+                "#": f"\u00A0\u00A0{idx_ac + 1}",
+                "Logo": mapa_logos.get(tk_ac, ""),
+                "Ativo": tk_ac,
+                "Data Compra": dt_ac_fmt,
+                "Qtd": qtd_ac,
+                "Preço Médio (R$)": pm_ac,
+                "Cotação Atual (R$)": spot_ac,
+                "Total Investido (R$)": custo_tot,
+                "Valor Atual (R$)": valor_atual,
+                "Resultado (R$)": lucro_rs,
+                "Rentab. (%)": lucro_pct,
+                "Opções": "🎯 Put Aberta" if tem_put_ac else "—",
+            })
+
+        res_total_ac = total_atual_ac - total_investido_ac
+        rent_total_ac = (res_total_ac / total_investido_ac) * 100.0 if total_investido_ac > 0 else 0.0
+
+        ka1, ka2, ka3, ka4 = st.columns(4)
+        ka1.metric("Posições em Ações", len(linhas_acoes_cart), border=True)
+        ka2.metric(
+            "Capital Investido",
+            f"R$ {total_investido_ac:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."),
+            border=True,
+        )
+        ka3.metric(
+            "Patrimônio Atual",
+            f"R$ {total_atual_ac:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."),
+            border=True,
+        )
+        ka4.metric(
+            "Resultado Aberto",
+            f"R$ {res_total_ac:+,.2f}".replace(",", "X").replace(".", ",").replace("X", "."),
+            delta=f"{rent_total_ac:+.2f}%",
+            border=True,
+        )
+
+        df_acoes_cart = pd.DataFrame(linhas_acoes_cart)
+        st.dataframe(
+            df_acoes_cart,
+            width="stretch",
+            hide_index=True,
+            column_order=[
+                "#", "Logo", "Ativo", "Data Compra", "Qtd",
+                "Preço Médio (R$)", "Cotação Atual (R$)",
+                "Total Investido (R$)", "Valor Atual (R$)",
+                "Resultado (R$)", "Rentab. (%)", "Opções",
+            ],
+            column_config={
+                "#": st.column_config.TextColumn("\u00A0\u00A0#", width=45),
+                "Logo": st.column_config.ImageColumn("", width="small"),
+                "Preço Médio (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
+                "Cotação Atual (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
+                "Total Investido (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
+                "Valor Atual (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
+                "Resultado (R$)": st.column_config.NumberColumn(format="R$ %+.2f"),
+                "Rentab. (%)": st.column_config.NumberColumn(format="%+.2f%%"),
+            },
+        )
+        # --- 3. GERENCIAMENTO (EXPORTAR, EDITAR E ENCERRAR POSIÇÃO) ---
+        if "editando_acao_idx" not in st.session_state:
+            st.session_state["editando_acao_idx"] = None
+        if "confirmando_enc_acao_idx" not in st.session_state:
+            st.session_state["confirmando_enc_acao_idx"] = None
+
+        c_exp_ac, c_sel_ac, c_ed_ac, c_rem_ac = st.columns([1.3, 1.5, 0.7, 0.7])
+        with c_exp_ac:
+            csv_acoes = df_acoes_cart.drop(columns=["Logo"], errors="ignore").to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig")
+            st.download_button(
+                label="📥 Exportar Carteira (CSV)",
+                data=csv_acoes,
+                file_name=f"carteira_acoes_{hoje_cart_sp.strftime('%Y%m%d')}.csv",
+                mime="text/csv",
+                width="stretch",
+            )
+        with c_sel_ac:
+            opcoes_ger_ac = [
+                f"{i + 1}. {a['Ativo']} ({a['Qtd']}x @ PM R$ {a['Preco_Medio']:.2f})"
+                for i, a in enumerate(st.session_state["acoes_carteira"])
+            ]
+            sel_ac_ger = st.selectbox("Selecionar posição:", opcoes_ger_ac, label_visibility="collapsed", key="sel_ger_ac")
+            idx_ac_sel = int(sel_ac_ger.split(".")[0]) - 1
+
+        with c_ed_ac:
+            if st.button("✏️ Editar", width="stretch", key="btn_edit_ac"):
+                st.session_state["editando_acao_idx"] = (
+                    None if st.session_state["editando_acao_idx"] == idx_ac_sel else idx_ac_sel
+                )
+                st.session_state["confirmando_enc_acao_idx"] = None
+                st.rerun()
+
+        with c_rem_ac:
+            if st.button("🗑️ Encerrar", width="stretch", key="btn_enc_ac"):
+                st.session_state["confirmando_enc_acao_idx"] = (
+                    None if st.session_state["confirmando_enc_acao_idx"] == idx_ac_sel else idx_ac_sel
+                )
+                st.session_state["editando_acao_idx"] = None
+                st.rerun()
+
+        # Confirmação antes de encerrar posição
+        if (
+            st.session_state["confirmando_enc_acao_idx"] is not None
+            and 0 <= st.session_state["confirmando_enc_acao_idx"] < len(st.session_state["acoes_carteira"])
+        ):
+            idx_conf_ac = st.session_state["confirmando_enc_acao_idx"]
+            pos_conf_ac = st.session_state["acoes_carteira"][idx_conf_ac]
+            with st.container(border=True):
+                st.warning(
+                    f"Confirma encerrar/remover a posição **#{idx_conf_ac + 1}: `{pos_conf_ac['Ativo']}` ({pos_conf_ac['Qtd']}x @ R$ {pos_conf_ac['Preco_Medio']:.2f})**?"
+                )
+                ca_c1, ca_c2, _ = st.columns([1.2, 1.0, 2.8])
+                with ca_c1:
+                    if st.button("✅ Sim, encerrar", key=f"conf_enc_ac_{idx_conf_ac}", type="primary", width="stretch"):
+                        st.session_state["acoes_carteira"].pop(idx_conf_ac)
+                        st.session_state["confirmando_enc_acao_idx"] = None
+                        if st.session_state["editando_acao_idx"] == idx_conf_ac:
+                            st.session_state["editando_acao_idx"] = None
+                        salvar_estado_supabase()
+                        st.toast(f"Posição em {pos_conf_ac['Ativo']} encerrada.", icon="🗑️")
+                        st.rerun()
+                with ca_c2:
+                    if st.button("✖️ Cancelar", key=f"canc_enc_ac_{idx_conf_ac}", width="stretch"):
+                        st.session_state["confirmando_enc_acao_idx"] = None
+                        st.rerun()
+
+        # Edição inline da posição em ações
+        if (
+            st.session_state["editando_acao_idx"] is not None
+            and 0 <= st.session_state["editando_acao_idx"] < len(st.session_state["acoes_carteira"])
+        ):
+            idx_ed_ac = st.session_state["editando_acao_idx"]
+            pos_ed_ac = st.session_state["acoes_carteira"][idx_ed_ac]
+            with st.container(border=True):
+                st.markdown(f"**✏️ Editando Posição #{idx_ed_ac + 1}: `{pos_ed_ac['Ativo']}`**")
+                ea1, ea2, ea3, ea4, ea5 = st.columns([1.0, 1.0, 1.1, 0.85, 0.85])
+                with ea1:
+                    nova_qtd_ac = st.number_input("Quantidade:", min_value=1, max_value=1000000, value=int(pos_ed_ac["Qtd"]), step=100, key=f"ed_ac_qt_{idx_ed_ac}")
+                with ea2:
+                    novo_pm_ac = st.number_input("Preço Médio (R$):", min_value=0.01, value=float(pos_ed_ac["Preco_Medio"]), step=0.05, format="%.2f", key=f"ed_ac_pm_{idx_ed_ac}")
+                with ea3:
+                    nova_dt_ac = st.date_input("Data Compra:", value=datetime.strptime(pos_ed_ac.get("Data", hoje_cart_sp.strftime("%Y-%m-%d")), "%Y-%m-%d").date(), format="DD/MM/YYYY", key=f"ed_ac_dt_{idx_ed_ac}")
+                with ea4:
+                    st.markdown("<div style='padding-top: 28px;'></div>", unsafe_allow_html=True)
+                    if st.button("💾 Salvar", key=f"sv_ed_ac_{idx_ed_ac}", type="primary", width="stretch"):
+                        st.session_state["acoes_carteira"][idx_ed_ac] = {
+                            "Ativo": pos_ed_ac["Ativo"],
+                            "Qtd": int(nova_qtd_ac),
+                            "Preco_Medio": float(novo_pm_ac),
+                            "Data": nova_dt_ac.strftime("%Y-%m-%d"),
+                        }
+                        st.session_state["editando_acao_idx"] = None
+                        salvar_estado_supabase()
+                        st.rerun()
+                with ea5:
+                    st.markdown("<div style='padding-top: 28px;'></div>", unsafe_allow_html=True)
+                    if st.button("✖️ Cancelar", key=f"cn_ed_ac_{idx_ed_ac}", width="stretch"):
+                        st.session_state["editando_acao_idx"] = None
+                        st.rerun()
 
 
 
@@ -4202,9 +4533,10 @@ with aba_fundamentos:
 #########################################################################################################
 
 
+
 with aba_ideias:
     st.title("💡 Banco de Ideias")
-    st.caption("Registre sugestões de melhorias, acompanhe o autor e gerencie o status de implementação (sincronizado com a nuvem).")
+    st.caption("Registre sugestões de melhorias, acompanhe o autor, a prioridade e o status de implementação (sincronizado com a nuvem).")
 
     OPCOES_STATUS_IDEIA = [
         "💡 Nova Ideia",
@@ -4214,9 +4546,15 @@ with aba_ideias:
         "⏸️ Arquivada",
     ]
 
+    OPCOES_PRIORIDADE_IDEIA = [
+        "🔴 Prioridade 1",
+        "🟡 Prioridade 2",
+        "🟢 Prioridade 3",
+    ]
+
     # --- 1. FORMULÁRIO PARA CADASTRAR NOVA IDEIA ---
     with st.expander("➕ Cadastrar Nova Ideia / Melhoria", expanded=False):
-        ci1, ci2, ci3 = st.columns([2.2, 1.0, 1.1])
+        ci1, ci2, ci3, ci4 = st.columns([2.0, 0.9, 1.0, 1.1])
         with ci1:
             titulo_ideia = st.text_input(
                 "Título da Ideia:",
@@ -4230,6 +4568,13 @@ with aba_ideias:
                 key="sel_autor_ideia",
             )
         with ci3:
+            prioridade_ideia = st.selectbox(
+                "Prioridade:",
+                OPCOES_PRIORIDADE_IDEIA,
+                index=1,
+                key="sel_prioridade_ideia",
+            )
+        with ci4:
             status_ideia = st.selectbox(
                 "Status de Implementação:",
                 OPCOES_STATUS_IDEIA,
@@ -4254,6 +4599,7 @@ with aba_ideias:
                     "titulo": titulo_ideia,
                     "descricao": desc_ideia,
                     "autor": autor_ideia,
+                    "prioridade": prioridade_ideia,
                     "status": status_ideia,
                     "data": agora_id,
                 })
@@ -4278,7 +4624,7 @@ with aba_ideias:
         ki2.metric("Pendentes / Em Andamento", qtd_dev_id, border=True)
         ki3.metric("Implementadas", qtd_imp_id, border=True)
 
-        cf_id1, cf_id2 = st.columns([2.2, 1.0])
+        cf_id1, cf_id2, cf_id3 = st.columns([2.1, 0.9, 0.9])
         with cf_id1:
             filtro_status_id = st.radio(
                 "Filtrar por Status:",
@@ -4287,11 +4633,19 @@ with aba_ideias:
                 key="rad_filtro_status_id",
             )
         with cf_id2:
+            filtro_prio_id = st.selectbox(
+                "Filtrar por Prioridade:",
+                ["Todas"] + OPCOES_PRIORIDADE_IDEIA,
+                key="sel_filtro_prio_id",
+            )
+        with cf_id3:
             autores_existentes = ["Todos"] + sorted({x.get("autor", "Daniel") for x in lista_ideias})
             filtro_autor_id = st.selectbox("Filtrar por Autor:", autores_existentes, key="sel_filtro_autor_id")
 
         if "editando_ideia_id" not in st.session_state:
             st.session_state["editando_ideia_id"] = None
+        if "confirmando_exclusao_ideia_id" not in st.session_state:
+            st.session_state["confirmando_exclusao_ideia_id"] = None
 
         CORES_STATUS_IDEIA = {
             "💡 Nova Ideia": "#4DA6FF",
@@ -4301,19 +4655,34 @@ with aba_ideias:
             "⏸️ Arquivada": "#8A93A6",
         }
 
+        CORES_PRIORIDADE_IDEIA = {
+            "🔴 Prioridade 1": "#EF5350",
+            "🟡 Prioridade 2": "#FFD54F",
+            "🟢 Prioridade 3": "#26A69A",
+        }
+
         exibidas = 0
         for idx_id, item_id in enumerate(lista_ideias):
             st_atual = item_id.get("status", "💡 Nova Ideia")
+            prio_atual = item_id.get("prioridade", "🟡 Prioridade 2")
             aut_atual = item_id.get("autor", "Daniel")
             uid_item = item_id.get("id", str(idx_id))
 
             if filtro_status_id != "Todas" and st_atual != filtro_status_id:
+                continue
+            if filtro_prio_id != "Todas" and prio_atual != filtro_prio_id:
                 continue
             if filtro_autor_id != "Todos" and aut_atual != filtro_autor_id:
                 continue
 
             exibidas += 1
             cor_badge_id = CORES_STATUS_IDEIA.get(st_atual, "#4DA6FF")
+            cor_badge_prio = CORES_PRIORIDADE_IDEIA.get(prio_atual, "#FFD54F")
+            desc_html = (
+                f"<div style='font-size: 0.90rem; color: #D1D4DC; margin-top: 2px;'>{item_id['descricao']}</div>"
+                if item_id.get("descricao")
+                else ""
+            )
 
             with st.container(border=True):
                 c_txt_id, c_ed_id, c_del_id = st.columns([4.2, 0.75, 0.75])
@@ -4322,38 +4691,59 @@ with aba_ideias:
                         f"""
                         <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
                             <span style="font-size: 1.05rem; font-weight: 700; color: #FAFAFA;">{item_id.get('titulo', '')}</span>
+                        </div>
+                        {desc_html}
+                        <div style="font-size: 0.80rem; color: #8A93A6; margin-top: 5px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                             <span style="background: rgba(255,255,255,0.06); border: 1px solid {cor_badge_id}; color: {cor_badge_id}; padding: 1px 8px; border-radius: 12px; font-size: 0.78rem; font-weight: 600;">
                                 {st_atual}
                             </span>
-                        </div>
-                        <div style="font-size: 0.80rem; color: #8A93A6; margin-top: 3px;">
-                            👤 <b>Autor:</b> {aut_atual} &nbsp;•&nbsp; 🕒 {item_id.get('data', '')}
+                            <span style="background: rgba(255,255,255,0.06); border: 1px solid {cor_badge_prio}; color: {cor_badge_prio}; padding: 1px 8px; border-radius: 12px; font-size: 0.78rem; font-weight: 600;">
+                                {prio_atual}
+                            </span>
+                            <span>👤 <b>Autor:</b> {aut_atual} &nbsp;•&nbsp; 🕒 {item_id.get('data', '')}</span>
                         </div>
                         """,
                         unsafe_allow_html=True,
                     )
-                    if item_id.get("descricao"):
-                        st.markdown(f"<div style='margin-top: 6px; font-size: 0.90rem; color: #D1D4DC;'>{item_id['descricao']}</div>", unsafe_allow_html=True)
 
                 with c_ed_id:
                     if st.button("✏️ Editar", key=f"btn_ed_id_{uid_item}", width="stretch"):
                         st.session_state["editando_ideia_id"] = (
                             None if st.session_state["editando_ideia_id"] == uid_item else uid_item
                         )
+                        st.session_state["confirmando_exclusao_ideia_id"] = None
                         st.rerun()
 
                 with c_del_id:
                     if st.button("🗑️ Excluir", key=f"btn_del_id_{uid_item}", width="stretch"):
-                        st.session_state["ideias_app"].pop(idx_id)
-                        if st.session_state["editando_ideia_id"] == uid_item:
-                            st.session_state["editando_ideia_id"] = None
-                        salvar_estado_supabase()
+                        st.session_state["confirmando_exclusao_ideia_id"] = (
+                            None if st.session_state["confirmando_exclusao_ideia_id"] == uid_item else uid_item
+                        )
+                        st.session_state["editando_ideia_id"] = None
                         st.rerun()
 
-                # Painel de edição rápida (atualizar status, autor, título ou descrição)
+                # Painel de confirmação antes de excluir definitivamente
+                if st.session_state["confirmando_exclusao_ideia_id"] == uid_item:
+                    st.warning(f"Confirma a exclusão da ideia?")
+                    cf_del1, cf_del2, _ = st.columns([1.1, 1.0, 2.9])
+                    with cf_del1:
+                        if st.button("✅ Sim, excluir", key=f"conf_del_id_{uid_item}", type="primary", width="stretch"):
+                            st.session_state["ideias_app"].pop(idx_id)
+                            st.session_state["confirmando_exclusao_ideia_id"] = None
+                            if st.session_state["editando_ideia_id"] == uid_item:
+                                st.session_state["editando_ideia_id"] = None
+                            salvar_estado_supabase()
+                            st.toast("Ideia excluída com sucesso.", icon="🗑️")
+                            st.rerun()
+                    with cf_del2:
+                        if st.button("✖️ Cancelar", key=f"canc_del_id_{uid_item}", width="stretch"):
+                            st.session_state["confirmando_exclusao_ideia_id"] = None
+                            st.rerun()
+
+                # Painel de edição rápida (atualizar prioridade, status, autor, título ou descrição)
                 if st.session_state["editando_ideia_id"] == uid_item:
                     st.markdown("---")
-                    ei1, ei2, ei3 = st.columns([2.2, 1.0, 1.1])
+                    ei1, ei2, ei3, ei4 = st.columns([2.0, 0.9, 1.0, 1.1])
                     with ei1:
                         novo_tit_id = st.text_input("Título:", value=item_id.get("titulo", ""), key=f"ed_tit_{uid_item}").strip()
                     with ei2:
@@ -4361,6 +4751,9 @@ with aba_ideias:
                         idx_aut_ed = lista_aut_ed.index(aut_atual) if aut_atual in lista_aut_ed else 0
                         novo_aut_id = st.selectbox("Autor:", lista_aut_ed, index=idx_aut_ed, key=f"ed_aut_{uid_item}")
                     with ei3:
+                        idx_pr_ed = OPCOES_PRIORIDADE_IDEIA.index(prio_atual) if prio_atual in OPCOES_PRIORIDADE_IDEIA else 1
+                        nova_prio_id = st.selectbox("Prioridade:", OPCOES_PRIORIDADE_IDEIA, index=idx_pr_ed, key=f"ed_pr_{uid_item}")
+                    with ei4:
                         idx_st_ed = OPCOES_STATUS_IDEIA.index(st_atual) if st_atual in OPCOES_STATUS_IDEIA else 0
                         novo_st_id = st.selectbox("Status:", OPCOES_STATUS_IDEIA, index=idx_st_ed, key=f"ed_st_{uid_item}")
 
@@ -4372,6 +4765,7 @@ with aba_ideias:
                             if novo_tit_id:
                                 st.session_state["ideias_app"][idx_id]["titulo"] = novo_tit_id
                                 st.session_state["ideias_app"][idx_id]["autor"] = novo_aut_id
+                                st.session_state["ideias_app"][idx_id]["prioridade"] = nova_prio_id
                                 st.session_state["ideias_app"][idx_id]["status"] = novo_st_id
                                 st.session_state["ideias_app"][idx_id]["descricao"] = nova_desc_id
                                 st.session_state["editando_ideia_id"] = None
@@ -4391,6 +4785,7 @@ with aba_ideias:
                     "Título": x.get("titulo", ""),
                     "Descrição": x.get("descricao", ""),
                     "Autor": x.get("autor", ""),
+                    "Prioridade": x.get("prioridade", "🟡 Prioridade 2"),
                     "Status": x.get("status", ""),
                 }
                 for x in lista_ideias
@@ -4402,6 +4797,11 @@ with aba_ideias:
                 file_name=f"ideias_terminal_b3_{datetime.now(ZoneInfo('America/Sao_Paulo')).strftime('%Y%m%d')}.csv",
                 mime="text/csv",
             )
+
+
+
+
+
 
 
 #########################################################################################################
